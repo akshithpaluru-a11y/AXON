@@ -33,7 +33,8 @@ npm run dev
 |---|---|
 | `npm start` | Build the UI and serve UI + API on 127.0.0.1:7340 |
 | `npm run dev` | Server + Vite dev server with proxy |
-| `npm test` | 66 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, backtester, news/memory, API security |
+| `npm test` | 75 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger and full trade lifecycle, backtester, news/memory, API security |
+| `bun run scripts/prove-paper-trade.ts` | One complete paper trade on the live Coinbase BTC-USD book (gate → fill → time-stop exit → ledger check) in an isolated database under `data/proof/` |
 | `npm run typecheck` | Strict TypeScript over server, shared, web, tests |
 | `python3 -I tests/reference/indicators_ref.py` | Regenerate the indicator reference fixture |
 

@@ -27,7 +27,8 @@ Status key: **Verified**: exercised by a test or observed working against live d
 | 19 | Live trading disabled | Verified | No exchange order code path; `/api/system` reports unavailable; gate rejects any mode ≠ paper |
 | 20 | Deterministic risk gate | Verified | `tests/risk.test.ts`: 17 individual rejection paths, fail-closed on missing book, pure function |
 | 21 | Kill switch | Verified | Test: blocks entries, allows exits; persisted setting; audited |
-| 22 | Idempotent orders, restart recovery | Verified | `tests/paper.test.ts`: duplicate client id → no second order; in-flight orders cancelled with `restart_recovery` |
+| 22 | Idempotent orders, restart recovery | Verified | `tests/paper.test.ts`: duplicate client id → no second order; in-flight orders cancelled with `restart_recovery`; open positions reload after restart |
+| 22a | Full paper trade lifecycle, partial fills, reconciliation | Verified | `tests/paper-lifecycle.test.ts` (9 tests) and a live run: `scripts/prove-paper-trade.ts` filled and exited a BTC-USD paper trade on the live Coinbase book; ledger reconciled |
 | 23 | 1–5 trades/hour target, never forced | Verified | Observed live: 11 candidates, 9 rejected (score < 60 or regime mismatch), 2 refused by the gate (ATOM order would be 252% of visible depth). Zero trades placed, none forced |
 | 24 | Loading screen from real readiness checks | Verified | 18 boot checks with timings; degraded entry allowed with warnings |
 | 25 | Keyboard shortcuts and command palette | Implemented | ⌘K palette, `/` command line, Alt shortcuts |

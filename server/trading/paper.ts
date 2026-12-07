@@ -208,7 +208,9 @@ class PaperEngine {
     this.exitsInFlight.add(positionId);
     const db = getDb();
     const orderId = uid('o');
-    const coid = `exit-${positionId}`;
+    // one client id per exit attempt: a stale-book rejection or a partial fill must not block the retry
+    const attempt = (db.query("SELECT COUNT(*) AS n FROM orders WHERE position_id=? AND intent='exit'").get(p.id) as { n: number }).n + 1;
+    const coid = `exit-${positionId}-${attempt}`;
     try {
       db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, status, mode, intent, strategy, agent, rationale, updated_at, position_id, ref_price)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, coid, now(), p.instrument, 'sell', 'market', p.qty, 'new', 'paper', 'exit', p.strategy, 'A07-execution', `exit: ${reason}`, now(), p.id, this.markPrice(p.instrument));
@@ -225,7 +227,9 @@ class PaperEngine {
       const w = walkBook(book.bids, p.qty);
       if (!w) { this.transition(orderId, 'submitted', 'cancelled', 'no bid liquidity'); return false; }
       const fee = w.avg * w.filled * PAPER_CONFIG.takerFee;
-      const pnl = (w.avg - p.entry_price) * w.filled - fee - p.fees * (w.filled / p.qty);
+      // p.fees is the entry fee not yet allocated to an exit; each exit chunk carries its pro-rata share
+      const entryFeeShare = p.fees * Math.min(1, w.filled / p.qty);
+      const pnl = (w.avg - p.entry_price) * w.filled - fee - entryFeeShare;
       db.transaction(() => {
         db.query('INSERT INTO fills (id, order_id, ts, price, qty, fee, liquidity, book_ts) VALUES (?,?,?,?,?,?,?,?)').run(uid('f'), orderId, now(), w.avg, w.filled, fee, 'taker', book.ts);
         db.query('UPDATE orders SET filled_qty=?, avg_price=?, fees=? WHERE id=?').run(w.filled, w.avg, fee, orderId);
@@ -233,14 +237,18 @@ class PaperEngine {
         this.cash += w.avg * w.filled - fee;
         this.realized += pnl;
         if (w.filled >= p.qty * 0.999) {
-          db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=? WHERE id=?`)
-            .run(now(), w.avg, pnl, p.fees + fee, orderId, reason, p.mfe, p.mae, p.id);
+          // totals over every exit chunk: realized P&L accumulates, fees and exit price come from all fills
+          const tot = db.query(`SELECT SUM(f.fee) AS fees, SUM(CASE WHEN o.intent='exit' THEN f.price*f.qty END) / SUM(CASE WHEN o.intent='exit' THEN f.qty END) AS exitAvg
+            FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.position_id=?`).get(p.id) as { fees: number; exitAvg: number };
+          db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=COALESCE(realized_pnl,0)+?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=? WHERE id=?`)
+            .run(now(), tot.exitAvg, pnl, tot.fees, orderId, reason, p.mfe, p.mae, p.id);
           this.positions.delete(p.id);
           this.lastExitAt.set(p.instrument, now());
           paperBus.emit('position', { ...p, status: 'closed', exit_reason: reason });
         } else {
           p.qty -= w.filled;
-          db.query('UPDATE positions SET qty=? WHERE id=?').run(p.qty, p.id);
+          p.fees -= entryFeeShare;
+          db.query('UPDATE positions SET qty=?, fees=?, realized_pnl=COALESCE(realized_pnl,0)+? WHERE id=?').run(p.qty, p.fees, pnl, p.id);
         }
         this.persistAccount();
       })();

@@ -98,7 +98,7 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     add('already_holding', !s.positions.some((x) => x.instrumentId === intent.instrumentId), 'one position per instrument');
 
     const stopDist = intent.stop !== undefined ? intent.refPrice - intent.stop : NaN;
-    add('stop_defined', Number.isFinite(stopDist) && stopDist > 0, `stop distance ${stopDist}`);
+    add('stop_defined', Number.isFinite(stopDist) && stopDist > 0, `stop distance ${Number.isFinite(stopDist) ? `${+stopDist.toPrecision(6)} (${((stopDist / intent.refPrice) * 100).toFixed(2)}%)` : 'undefined'}`);
     if (Number.isFinite(stopDist) && stopDist > 0 && s.equity > 0) {
       const byRisk = (s.equity * p.riskPerTradePct) / stopDist;
       const byNotional = (s.equity * p.maxPositionPct * p.leverage) / intent.refPrice;

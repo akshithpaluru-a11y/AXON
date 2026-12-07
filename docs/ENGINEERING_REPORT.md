@@ -1,7 +1,7 @@
 # AXON engineering report
 
 Build date: 2026-12-07. Scope: the AXON master prompt, the visual reference book and `Axon.Main`.
-Codebase: ~7,900 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 66 tests.
+Codebase: ~7,900 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 75 tests.
 
 ## Summary
 
@@ -17,6 +17,14 @@ placed and none were forced. A08's walk-forward research on real history found n
 expectancy for the current strategies (for example BTC trend_pullback: 69 OOS trades), so it proposed no
 parameter changes. This is the system working as specified: it does not manufacture activity.
 
+Because no strategy had produced a trade, the execution loop was proven separately on 2026-12-07 with
+`scripts/prove-paper-trade.ts` on the live Coinbase BTC-USD book, in an isolated database. The gate approved the
+entry (22/22 checks); it filled 0.31841563 BTC at $47,108.24 254 ms after the signal, was monitored on every book
+update, exited at $47,097.00 on its 20-second time stop, and the ledger reconciled (cash = start + realized,
+−$78.57). Of that loss, $74.99 was fees: at the assumed 0.25% taker fee, a round trip costs 0.5%, which is the
+main obstacle for any short-horizon strategy. The entry in that run was created by the script, not by a strategy
+signal, so it proves execution, not a strategy.
+
 ## Implemented and verified
 
 | Area | Verification |
@@ -27,6 +35,7 @@ parameter changes. This is the system working as specified: it does not manufact
 | Indicators | Bit-for-bit (1e-9) against an independent Python implementation; mutation check confirmed the test catches a changed EMA seed |
 | Risk gate | 21 tests: every rejection path, fail-closed on a missing book, kill switch blocks entries but allows exits, pure function |
 | Paper ledger | Idempotent client order ids, persisted rejection reasons, restart recovery cancels in-flight orders, policy changes need a reason |
+| Full trade lifecycle | 9 tests on a fixture book: entry fill, target, stop, time stop, exit retry after a stale book, partial entry and partial exit, kill switch + flatten, restart with open positions, ledger reconciliation. Plus the live proof run above |
 | Backtester | Next-bar-open entries, stop-first ordering, gap fills, two-leg fees, no lookahead; mutation check confirmed |
 | News and memory | Sanitization, injected instructions inert, link filtering, ambiguous tickers; point-in-time memory excludes future outcomes |
 | API security | Loopback bind, client header and local-origin checks, rate limit, NaN-safe JSON |
@@ -44,7 +53,14 @@ parameter changes. This is the system working as specified: it does not manufact
    after a sleep the same window was evaluated many times (BCH: 5 duplicate candidates). It now emits once per
    refresh, and each bar is evaluated once. The client-order-id dedupe had already prevented duplicate orders.
 4. **Risk policy changes accepted without a reason.** Now refused, with a test.
-5. UI fixes: footprint cell overflow (compact quantities), agent task column width, heatmap line drawn across
+5. **A position could get stuck open forever.** Exit orders reused one client id per position, which is a unique
+   column. If an exit was rejected once (for example on a stale book) or only partly filled, every retry failed
+   with a database error, so the stop was no longer enforced. Each exit attempt now gets its own id. Found by the
+   lifecycle tests.
+6. **Partial exits mis-stated P&L.** After a partial exit the entry fee was charged again on the remainder and the
+   final realized P&L counted only the last chunk. Fees are now allocated pro rata and P&L accumulates across
+   chunks; a test checks the total against every fill.
+7. UI fixes: footprint cell overflow (compact quantities), agent task column width, heatmap line drawn across
    feed gaps (now broken and shaded), treemap caption overlapping tiles, and "20794 days ago" for never-set
    timestamps.
 
@@ -67,6 +83,8 @@ parameter changes. This is the system working as specified: it does not manufact
 - Binance.US prices are often thin. Its frequent cross-venue deviations are real, and are flagged "not an
   executable arbitrage".
 - The orchestrator score (`orch-v1`) is a transparent rule set, not a fitted model. Its rules are listed on ALPHA.
+- Fees dominate short trades: 0.25% taker per side means a 0.5% move is needed to break even. Lower fee tiers or
+  maker (limit) orders would change this; limit orders are not implemented.
 - The current strategy set shows negative out-of-sample expectancy on recent history, so expect few or no
   paper trades until research finds something that survives walk-forward.
 - Verified in headless Chromium at 1600×900 only; no other browsers or screen sizes were tested.
