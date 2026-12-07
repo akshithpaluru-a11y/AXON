@@ -17,7 +17,14 @@ placed and none were forced. A08's walk-forward research on real history found n
 expectancy for the current strategies (for example BTC trend_pullback: 69 OOS trades), so it proposed no
 parameter changes. This is the system working as specified: it does not manufacture activity.
 
-Because no strategy had produced a trade, the execution loop was proven separately on 2026-12-07 with
+Overnight on 2026-12-07 (UTC), with limit entries as the default, the strategies traded on their own for the first
+time. Five candidates passed the score and the gate and were placed as post-only limit buys. Two expired unfilled and
+three filled: UNI-USD (trend_pullback) stopped out for −$210.50, XRP-USD (breakout_volume) hit its time stop for
+−$47.57, and SOL-USD (trend_pullback) hit its time stop for +$5.47. Net −$252.61, of which $179.56 was fees. Over the
+same period the gate refused 36 other entries. Three trades say nothing statistically; they are consistent with the
+negative walk-forward results below.
+
+Before any strategy had produced a trade, the execution loop was proven separately on 2026-12-07 with
 `scripts/prove-paper-trade.ts` on the live Coinbase BTC-USD book, in an isolated database. The gate approved the
 entry (22/22 checks); it filled 0.31841563 BTC at $47,108.24 254 ms after the signal, was monitored on every book
 update, exited at $47,097.00 on its 20-second time stop, and the ledger reconciled (cash = start + realized,
