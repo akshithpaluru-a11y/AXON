@@ -1,8 +1,21 @@
-// Paper execution engine (live-market paper trading). Orders fill against the LIVE Coinbase L2 book after a
-// simulated latency, walking levels for size; fees use a configured assumption. All state transitions are
-// persisted; restarts recover positions and never blindly retry uncertain orders.
+// Paper execution engine (live-market paper trading). All state transitions are persisted; restarts recover
+// positions and never blindly retry uncertain orders.
+//
+// Two order styles (AXON_ORDER_STYLE):
+//  - limit (default): entries are post-only limit buys that join the best bid and rest; take-profits rest as limit
+//    sells at the target. Both pay the maker fee. Stops and time stops are market orders (an exit must happen).
+//  - market: entries walk the live asks after a simulated latency; every exit is a market order. Taker fees.
+//
+// Resting-order fill model (deliberately conservative; a touch is never a fill):
+//  - only real trades printed AFTER the order became active can fill it;
+//  - an order joins the back of the displayed queue at its price; same-price trades against our side first consume
+//    that queue, and only the overflow fills us. Cancellations ahead of us are NOT credited (we cannot see them);
+//  - a trade through our price (below a buy / above a sell) fills the remainder at our price;
+//  - if the displayed book crosses our price (best ask <= our bid), we fill at our price up to the crossing size;
+//  - trades with unknown aggressor side never consume queue; if our price level was not visible when we joined,
+//    only trade-throughs and crosses fill us.
 // LIVE TRADING IS NOT IMPLEMENTED IN THIS BUILD: there is no code path that sends orders to an exchange.
-import type { Mode } from '../../shared/types';
+import type { Mode, Trade } from '../../shared/types';
 import { getDb, audit, getSetting, setSetting, j, pj } from '../core/db';
 import { Bus, log, now, uid, round } from '../core/util';
 import { instrumentById, primaryId } from '../core/registry';
@@ -12,14 +25,20 @@ import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type
 
 export const PAPER_CONFIG = {
   startingCash: 100_000,
-  takerFee: Number(process.env.AXON_TAKER_FEE ?? 0.0025), // ASSUMPTION — set to your venue tier
+  // ASSUMPTIONS: set both to your venue tier. 0.15% maker / 0.25% taker is roughly a mid-volume Coinbase Advanced
+  // tier; base retail tiers are considerably higher.
+  takerFee: Number(process.env.AXON_TAKER_FEE ?? 0.0025),
+  makerFee: Number(process.env.AXON_MAKER_FEE ?? 0.0015),
   latencyMs: 250,
+  orderStyle: (process.env.AXON_ORDER_STYLE === 'market' ? 'market' : 'limit') as 'market' | 'limit',
 };
 
-export type OrderStatus = 'new' | 'rejected' | 'approved' | 'submitted' | 'filled' | 'partially_filled' | 'cancelled';
+export type OrderStatus = 'new' | 'rejected' | 'approved' | 'submitted' | 'working' | 'filled' | 'partially_filled' | 'cancelled';
 const TERMINAL: OrderStatus[] = ['rejected', 'filled', 'partially_filled', 'cancelled'];
 const ALLOWED: Record<OrderStatus, OrderStatus[]> = {
-  new: ['approved', 'rejected', 'cancelled'], approved: ['submitted', 'cancelled'], submitted: ['filled', 'partially_filled', 'cancelled', 'rejected'],
+  new: ['approved', 'rejected', 'cancelled'], approved: ['submitted', 'cancelled'],
+  submitted: ['working', 'filled', 'partially_filled', 'cancelled', 'rejected'],
+  working: ['working', 'filled', 'partially_filled', 'cancelled'], // working -> working records a partial fill
   rejected: [], filled: [], partially_filled: [], cancelled: [],
 };
 
@@ -42,12 +61,26 @@ export interface EntryRequest {
   candidateId?: string;
 }
 
+/** A resting limit order (entry buy or take-profit sell). */
+export interface WorkingOrder {
+  orderId: string; kind: 'entry' | 'target'; instrument: string; side: 'buy' | 'sell'; price: number;
+  qty: number; filled: number;
+  queueAhead: number | null;   // displayed size ahead of us at our price; null = level not visible when we joined
+  activeAt: number;            // trades before this cannot fill us (placement + simulated latency)
+  expiresAt: number | null;
+  positionId?: string;
+  req?: EntryRequest;
+}
+
 export const paperBus = new Bus<{ order: any; fill: any; position: Position; risk: { decision: RiskDecision; intent: OrderIntent } }>();
+
+const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
 
 class PaperEngine {
   cash = PAPER_CONFIG.startingCash;
   realized = 0;
   positions = new Map<string, Position>();
+  working = new Map<string, WorkingOrder>();
   lastExitAt = new Map<string, number>();
   peakEquity = PAPER_CONFIG.startingCash;
   dayStart = { day: -1, equity: PAPER_CONFIG.startingCash };
@@ -66,10 +99,13 @@ class PaperEngine {
     this.killed = getSetting('kill_switch', false);
     const acct = getSetting('paper_account', { cash: PAPER_CONFIG.startingCash, realized: 0, peak: PAPER_CONFIG.startingCash });
     this.cash = acct.cash; this.realized = acct.realized; this.peakEquity = acct.peak;
+    this.positions.clear(); this.working.clear();
     for (const r of db.query("SELECT * FROM positions WHERE status='open' AND mode='paper'").all() as any[]) this.positions.set(r.id, { ...r, meta: pj(r.meta) });
-    // Recovery: non-terminal orders from a previous process are not retried; they are cancelled with a reason.
-    const stuck = db.query(`SELECT id, status FROM orders WHERE status NOT IN ('rejected','filled','partially_filled','cancelled')`).all() as any[];
-    for (const o of stuck) this.transition(o.id, o.status, 'cancelled', 'restart_recovery: outcome unknown, not retried');
+    // Recovery: non-terminal orders from a previous process (including resting limits) are not retried; they are
+    // cancelled with a reason. Open positions then get a fresh resting take-profit in limit style.
+    const stuck = db.query(`SELECT id, status, filled_qty FROM orders WHERE status NOT IN ('rejected','filled','partially_filled','cancelled')`).all() as any[];
+    for (const o of stuck) this.transition(o.id, o.status, o.filled_qty > 0 && o.status === 'working' ? 'partially_filled' : 'cancelled', 'restart_recovery: outcome unknown, not retried');
+    if (PAPER_CONFIG.orderStyle === 'limit') for (const p of this.positions.values()) this.placeTarget(p);
     return { positions: this.positions.size, recoveredOrders: stuck.length };
   }
 
@@ -98,6 +134,9 @@ class PaperEngine {
     return { equity: this.cash + exposure, cash: this.cash, unrealized: unreal, exposure, realized: this.realized };
   }
 
+  /** True while anything needs monitoring (open positions or resting orders). */
+  hasActivity() { return this.positions.size > 0 || this.working.size > 0; }
+
   private dayStartEquity(eq: number) {
     const d = Math.floor(now() / 86_400_000);
     if (d !== this.dayStart.day) {
@@ -115,20 +154,25 @@ class PaperEngine {
     this.peakEquity = Math.max(this.peakEquity, eq.equity);
     const seen = new Set<string>((db.query('SELECT client_order_id FROM orders WHERE client_order_id=?').all(intent.clientOrderId) as any[]).map((r) => r.client_order_id));
     const ordersLastHour = (db.query('SELECT COUNT(*) AS n FROM orders WHERE ts>? AND intent=?').get(now() - 3600_000, 'entry') as any).n;
+    // Resting entries reserve exposure and count as holdings, so the gate cannot stack orders on one instrument.
+    const reserved = [...this.working.values()].filter((w) => w.kind === 'entry' && !w.positionId)
+      .map((w) => ({ asset: w.req!.intent.asset, instrumentId: w.instrument, notional: (w.qty - w.filled) * w.price }));
     const decision = evaluateRisk(intent, {
       now: now(), killed: this.killed, mode: this.mode, equity: eq.equity, peakEquity: this.peakEquity, dayStartEquity: this.dayStartEquity(eq.equity),
-      positions: [...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument) ?? p.entry_price) * p.qty })),
-      workingOrders: 0, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
-      venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations, feeRate: PAPER_CONFIG.takerFee,
+      positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument) ?? p.entry_price) * p.qty })), ...reserved],
+      workingOrders: this.working.size, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
+      venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations,
+      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee,
     }, this.policy);
     const decisionId = uid('rd');
     db.query('INSERT INTO risk_decisions (id, ts, client_order_id, approved, checks, policy_version, mode) VALUES (?,?,?,?,?,?,?)').run(decisionId, now(), intent.clientOrderId, decision.approved ? 1 : 0, j(decision.checks), this.policyVersion, this.mode);
     paperBus.emit('risk', { decision, intent });
     if (seen.size) return { orderId: '', decision }; // duplicate: nothing persisted twice
+    const isLimit = intent.orderType === 'limit';
     const orderId = uid('o');
-    db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, status, mode, intent, strategy, agent, confidence, rationale, evidence, invalidation, stop, take_profit, time_stop_at, updated_at, ref_price)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, intent.clientOrderId, now(), intent.instrumentId, 'buy', 'market', round(decision.qty), 'new', this.mode, 'entry',
-      intent.strategyId, req.agent, req.confidence, req.rationale, j(req.evidence), req.invalidation, intent.stop ?? null, intent.target ?? null, req.timeStopAt, now(), intent.refPrice);
+    db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, limit_price, status, mode, intent, strategy, agent, confidence, rationale, evidence, invalidation, stop, take_profit, time_stop_at, updated_at, ref_price)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, intent.clientOrderId, now(), intent.instrumentId, 'buy', isLimit ? 'limit' : 'market', round(decision.qty), isLimit ? intent.limitPrice ?? null : null,
+      'new', this.mode, 'entry', intent.strategyId, req.agent, req.confidence, req.rationale, j(req.evidence), req.invalidation, intent.stop ?? null, intent.target ?? null, req.timeStopAt, now(), intent.refPrice);
     db.query('INSERT INTO order_events (order_id, ts, from_status, to_status, detail) VALUES (?,?,?,?,?)').run(orderId, now(), null, 'new', `risk decision ${decisionId}`);
     if (!decision.approved) {
       const failed = decision.checks.filter((c) => !c.pass).map((c) => `${c.name}: ${c.detail}`).join('; ');
@@ -138,11 +182,33 @@ class PaperEngine {
       return { orderId, decision };
     }
     this.transition(orderId, 'new', 'approved', 'risk approved');
+    if (isLimit) {
+      const price = intent.limitPrice!;
+      this.transition(orderId, 'approved', 'submitted', `post-only limit buy @ ${price}`);
+      const w: WorkingOrder = { orderId, kind: 'entry', instrument: intent.instrumentId, side: 'buy', price, qty: decision.qty, filled: 0,
+        queueAhead: this.queueAt(intent.instrumentId, 'buy', price), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: now() + this.policy.limitEntryTtlMs, req };
+      this.working.set(orderId, w);
+      this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown (level not visible): fills only on trade-through' : `queue ahead ${w.queueAhead}`}; expires in ${Math.round(this.policy.limitEntryTtlMs / 1000)}s`);
+      paperBus.emit('order', this.order(orderId));
+      return { orderId, decision };
+    }
     this.transition(orderId, 'approved', 'submitted', `simulated latency ${PAPER_CONFIG.latencyMs}ms`);
     paperBus.emit('order', this.order(orderId));
     await Bun.sleep(PAPER_CONFIG.latencyMs);
     this.fillEntry(orderId, req, decision.qty);
     return { orderId, decision };
+  }
+
+  /** Displayed size at `price` on the side we join; 0 if we improve the best price; null if the level is not visible. */
+  private queueAt(instrumentId: string, side: 'buy' | 'sell', price: number): number | null {
+    const b = hub.books.get(instrumentId);
+    if (!b?.valid) return null;
+    const levels = side === 'buy' ? b.bids : b.asks;
+    const lvl = levels.find((l) => near(l.p, price));
+    if (lvl) return lvl.s;
+    const best = levels[0]?.p;
+    if (best === undefined) return 0;
+    return (side === 'buy' ? price > best : price < best) ? 0 : null;
   }
 
   private fillEntry(orderId: string, req: EntryRequest, qty: number) {
@@ -167,45 +233,186 @@ class PaperEngine {
       db.query('INSERT INTO fills (id, order_id, ts, price, qty, fee, liquidity, book_ts) VALUES (?,?,?,?,?,?,?,?)').run(uid('f'), orderId, t0, w.avg, w.filled, fee, 'taker', book.ts);
       db.query('UPDATE orders SET filled_qty=?, avg_price=?, fees=?, slippage_bps=?, latency_ms=? WHERE id=?').run(w.filled, w.avg, fee, slip, latency, orderId);
       this.transition(orderId, 'submitted', status, `${w.levels} levels, mid ${mid}`);
-      const pos: Position = {
-        id: uid('p'), instrument: req.intent.instrumentId, asset: req.intent.asset, side: 'long', qty: w.filled, entry_price: w.avg, opened_at: t0,
-        stop: req.intent.stop!, take_profit: req.intent.target!, time_stop_at: req.timeStopAt, strategy: req.intent.strategyId, agent: req.agent,
-        fees: fee, status: 'open', mfe: 0, mae: 0, entry_order_id: orderId, meta: { candidateId: req.candidateId, rationale: req.rationale, invalidation: req.invalidation },
-      };
-      db.query(`INSERT INTO positions (id, instrument, asset, side, qty, entry_price, opened_at, stop, take_profit, time_stop_at, strategy, agent, fees, status, mode, entry_order_id, meta)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(pos.id, pos.instrument, pos.asset, 'long', pos.qty, pos.entry_price, pos.opened_at, pos.stop, pos.take_profit, pos.time_stop_at, pos.strategy, pos.agent, fee, 'open', 'paper', orderId, j(pos.meta));
-      db.query('UPDATE orders SET position_id=? WHERE id=?').run(pos.id, orderId);
-      this.cash -= w.avg * w.filled + fee;
-      this.positions.set(pos.id, pos);
-      this.persistAccount();
-      paperBus.emit('position', pos);
+      this.openOrAdd(orderId, req, w.avg, w.filled, fee, t0);
     })();
     paperBus.emit('fill', { orderId, price: w.avg, qty: w.filled, fee });
     paperBus.emit('order', this.order(orderId));
     audit('paper-engine', 'entry_filled', { orderId, instrument: req.intent.instrumentId, qty: w.filled, price: w.avg });
   }
 
-  /** Continuous position monitoring on every book update: stop, target, time stop. */
+  /** Create the position on the first entry fill, or add to it (volume-weighted entry price). Call inside a transaction. */
+  private openOrAdd(orderId: string, req: EntryRequest, price: number, qty: number, fee: number, ts: number): Position {
+    const db = getDb();
+    const existing = [...this.positions.values()].find((p) => p.entry_order_id === orderId);
+    this.cash -= price * qty + fee;
+    if (existing) {
+      existing.entry_price = (existing.entry_price * existing.qty + price * qty) / (existing.qty + qty);
+      existing.qty += qty; existing.fees += fee;
+      db.query('UPDATE positions SET qty=?, entry_price=?, fees=? WHERE id=?').run(existing.qty, existing.entry_price, existing.fees, existing.id);
+      this.persistAccount();
+      paperBus.emit('position', existing);
+      return existing;
+    }
+    const pos: Position = {
+      id: uid('p'), instrument: req.intent.instrumentId, asset: req.intent.asset, side: 'long', qty, entry_price: price, opened_at: ts,
+      stop: req.intent.stop!, take_profit: req.intent.target!, time_stop_at: req.timeStopAt, strategy: req.intent.strategyId, agent: req.agent,
+      fees: fee, status: 'open', mfe: 0, mae: 0, entry_order_id: orderId, meta: { candidateId: req.candidateId, rationale: req.rationale, invalidation: req.invalidation },
+    };
+    db.query(`INSERT INTO positions (id, instrument, asset, side, qty, entry_price, opened_at, stop, take_profit, time_stop_at, strategy, agent, fees, status, mode, entry_order_id, meta)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(pos.id, pos.instrument, pos.asset, 'long', pos.qty, pos.entry_price, pos.opened_at, pos.stop, pos.take_profit, pos.time_stop_at, pos.strategy, pos.agent, fee, 'open', 'paper', orderId, j(pos.meta));
+    db.query('UPDATE orders SET position_id=? WHERE id=?').run(pos.id, orderId);
+    this.positions.set(pos.id, pos);
+    this.persistAccount();
+    paperBus.emit('position', pos);
+    return pos;
+  }
+
+  /** Rest a take-profit limit sell for the whole position at its target (limit style only). */
+  placeTarget(p: Position) {
+    if ([...this.working.values()].some((w) => w.kind === 'target' && w.positionId === p.id)) return;
+    const db = getDb();
+    const orderId = uid('o');
+    const attempt = (db.query("SELECT COUNT(*) AS n FROM orders WHERE position_id=? AND intent='exit'").get(p.id) as { n: number }).n + 1;
+    db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, limit_price, status, mode, intent, strategy, agent, rationale, updated_at, position_id, ref_price)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, `tp-${p.id}-${attempt}`, now(), p.instrument, 'sell', 'limit', p.qty, p.take_profit, 'new', 'paper', 'exit', p.strategy, 'A07-execution', 'resting take-profit', now(), p.id, p.take_profit);
+    db.query('INSERT INTO order_events (order_id, ts, from_status, to_status, detail) VALUES (?,?,?,?,?)').run(orderId, now(), null, 'new', 'take-profit');
+    this.transition(orderId, 'new', 'approved', 'risk-reducing exit');
+    this.transition(orderId, 'approved', 'submitted', `limit sell @ ${p.take_profit}`);
+    const w: WorkingOrder = { orderId, kind: 'target', instrument: p.instrument, side: 'sell', price: p.take_profit, qty: p.qty, filled: 0,
+      queueAhead: this.queueAt(p.instrument, 'sell', p.take_profit), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: null, positionId: p.id };
+    this.working.set(orderId, w);
+    this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown: fills only on trade-through or cross' : `queue ahead ${w.queueAhead}`}`);
+  }
+
+  /** Feed every live trade here. Fills resting orders per the conservative model at the top of this file. */
+  onTrade(t: Trade) {
+    if (!this.working.size) return;
+    for (const w of [...this.working.values()]) {
+      if (w.instrument !== t.instrumentId || t.ts < w.activeAt || !this.working.has(w.orderId)) continue;
+      const rem = w.qty - w.filled;
+      let fill = 0;
+      const through = w.side === 'buy' ? t.price < w.price && !near(t.price, w.price) : t.price > w.price && !near(t.price, w.price);
+      const againstUs = w.side === 'buy' ? t.side === 'sell' : t.side === 'buy';
+      if (through) fill = rem;
+      else if (near(t.price, w.price) && againstUs && w.queueAhead !== null) {
+        const overflow = t.size - w.queueAhead;
+        w.queueAhead = Math.max(0, w.queueAhead - t.size);
+        if (overflow > 0) fill = Math.min(rem, overflow);
+      }
+      if (fill > 1e-12) this.passiveFill(w, fill, t.ts, through ? `trade-through ${t.price} (trade ${t.id})` : `queue filled by trade ${t.id}`);
+    }
+  }
+
+  /** Book-driven checks for resting orders: displayed book crossing our price, and entry expiry. */
+  private sweepWorking() {
+    for (const w of [...this.working.values()]) {
+      if (!this.working.has(w.orderId)) continue;
+      if (w.expiresAt !== null && now() >= w.expiresAt) { this.cancelWorking(w, 'expired: limit entry TTL', true); continue; }
+      if (now() < w.activeAt) continue;
+      const b = hub.books.get(w.instrument);
+      if (!b?.valid || now() - b.ts > this.policy.maxQuoteAgeMs) continue;
+      const opp = w.side === 'buy' ? b.asks : b.bids;
+      const crossing = opp.filter((l) => (w.side === 'buy' ? l.p <= w.price : l.p >= w.price)).reduce((a, l) => a + l.s, 0);
+      if (crossing > 0) this.passiveFill(w, Math.min(w.qty - w.filled, crossing), now(), `displayed book crossed ${w.price}`);
+    }
+  }
+
+  private passiveFill(w: WorkingOrder, qty: number, ts: number, detail: string) {
+    const db = getDb();
+    const fee = w.price * qty * PAPER_CONFIG.makerFee;
+    let closed = false;
+    db.transaction(() => {
+      db.query('INSERT INTO fills (id, order_id, ts, price, qty, fee, liquidity, book_ts) VALUES (?,?,?,?,?,?,?,?)').run(uid('f'), w.orderId, ts, w.price, qty, fee, 'maker', null);
+      w.filled += qty;
+      const done = w.filled >= w.qty * 0.999;
+      db.query('UPDATE orders SET filled_qty=?, avg_price=?, fees=COALESCE(fees,0)+? WHERE id=?').run(w.filled, w.price, fee, w.orderId);
+      this.transition(w.orderId, 'working', done ? 'filled' : 'working', `${done ? 'filled' : 'partial fill'} ${+qty.toFixed(8)} @ ${w.price}: ${detail}`);
+      if (done) this.working.delete(w.orderId);
+      if (w.kind === 'entry') {
+        const p = this.openOrAdd(w.orderId, w.req!, w.price, qty, fee, ts);
+        w.positionId = p.id;
+      } else {
+        const p = this.positions.get(w.positionId!);
+        if (p) closed = this.applyExitFill(p, w.orderId, w.price, qty, fee, 'target');
+      }
+    })();
+    paperBus.emit('fill', { orderId: w.orderId, price: w.price, qty, fee });
+    paperBus.emit('order', this.order(w.orderId));
+    audit('paper-engine', w.kind === 'entry' ? 'limit_entry_fill' : 'take_profit_fill', { orderId: w.orderId, qty, price: w.price, closed });
+    // A completed entry gets its resting take-profit.
+    if (w.kind === 'entry' && !this.working.has(w.orderId) && w.positionId) {
+      const p = this.positions.get(w.positionId);
+      if (p) this.placeTarget(p);
+    }
+  }
+
+  /** Cancel a resting order. An expired entry that partly filled keeps its position and gets a take-profit. */
+  private cancelWorking(w: WorkingOrder, reason: string, placeTargetIfPartial = false) {
+    if (!this.working.has(w.orderId)) return;
+    this.working.delete(w.orderId);
+    this.transition(w.orderId, 'working', w.filled > 0 ? 'partially_filled' : 'cancelled', `${reason}${w.filled > 0 ? `; ${w.filled} of ${w.qty} filled, remainder cancelled` : ''}`);
+    paperBus.emit('order', this.order(w.orderId));
+    if (placeTargetIfPartial && w.kind === 'entry' && w.positionId) {
+      const p = this.positions.get(w.positionId);
+      if (p) this.placeTarget(p);
+    }
+  }
+
+  /**
+   * Book an exit fill against a position: pro-rata entry fee, realized P&L, cash; closes the position when flat.
+   * Call inside a transaction. Returns true if the position closed.
+   */
+  private applyExitFill(p: Position, orderId: string, price: number, qty: number, fee: number, reason: string): boolean {
+    const db = getDb();
+    const entryFeeShare = p.fees * Math.min(1, qty / p.qty); // p.fees = entry fee not yet allocated to an exit
+    const pnl = (price - p.entry_price) * qty - fee - entryFeeShare;
+    this.cash += price * qty - fee;
+    this.realized += pnl;
+    if (qty >= p.qty * 0.999) {
+      const tot = db.query(`SELECT SUM(f.fee) AS fees, SUM(CASE WHEN o.intent='exit' THEN f.price*f.qty END) / SUM(CASE WHEN o.intent='exit' THEN f.qty END) AS exitAvg
+        FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.position_id=?`).get(p.id) as { fees: number; exitAvg: number };
+      db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=COALESCE(realized_pnl,0)+?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=? WHERE id=?`)
+        .run(now(), tot.exitAvg, pnl, tot.fees, orderId, reason, p.mfe, p.mae, p.id);
+      this.positions.delete(p.id);
+      this.lastExitAt.set(p.instrument, now());
+      for (const w of [...this.working.values()]) if (w.positionId === p.id) this.cancelWorking(w, `position closed (${reason})`);
+      this.persistAccount();
+      paperBus.emit('position', { ...p, status: 'closed', exit_reason: reason });
+      audit('paper-engine', 'exit_filled', { positionId: p.id, reason, price, pnl });
+      return true;
+    }
+    p.qty -= qty;
+    p.fees -= entryFeeShare;
+    db.query('UPDATE positions SET qty=?, fees=?, realized_pnl=COALESCE(realized_pnl,0)+? WHERE id=?').run(p.qty, p.fees, pnl, p.id);
+    this.persistAccount();
+    return false;
+  }
+
+  /** Continuous monitoring on every book update: resting orders, then stop / target / time stop for positions. */
   monitor() {
-    for (const p of this.positions.values()) {
-      if (this.exitsInFlight.has(p.id)) continue;
+    this.sweepWorking();
+    for (const p of [...this.positions.values()]) {
+      if (this.exitsInFlight.has(p.id) || !this.positions.has(p.id)) continue;
       const book = hub.books.get(p.instrument);
       if (!book?.valid || !book.bids[0]) continue;
       const bid = book.bids[0].p;
       p.mfe = Math.max(p.mfe, (bid - p.entry_price) / p.entry_price);
       p.mae = Math.min(p.mae, (bid - p.entry_price) / p.entry_price);
+      const restingTarget = [...this.working.values()].some((w) => w.kind === 'target' && w.positionId === p.id);
       let reason: string | null = null;
       if (bid <= p.stop) reason = 'stop';
-      else if (bid >= p.take_profit) reason = 'target';
+      else if (bid >= p.take_profit && !restingTarget) reason = 'target'; // a resting take-profit fills itself
       else if (now() >= p.time_stop_at) reason = 'time_stop';
       if (reason) void this.exit(p.id, reason);
     }
   }
 
+  /** Market exit of the whole position. Cancels any resting orders for it first (entry remainder, take-profit). */
   async exit(positionId: string, reason: string): Promise<boolean> {
     const p = this.positions.get(positionId);
     if (!p || this.exitsInFlight.has(positionId)) return false;
     this.exitsInFlight.add(positionId);
+    for (const w of [...this.working.values()]) if (w.positionId === p.id) this.cancelWorking(w, `superseded by ${reason} exit`);
     const db = getDb();
     const orderId = uid('o');
     // one client id per exit attempt: a stale-book rejection or a partial fill must not block the retry
@@ -219,6 +426,7 @@ class PaperEngine {
       this.transition(orderId, 'approved', 'submitted', '');
       await Bun.sleep(PAPER_CONFIG.latencyMs);
       const book = hub.books.get(p.instrument);
+      if (!this.positions.has(p.id)) { this.transition(orderId, 'submitted', 'cancelled', 'position already closed'); return false; }
       if (!book?.valid || now() - book.ts > this.policy.maxQuoteAgeMs) {
         this.transition(orderId, 'submitted', 'rejected', 'book stale at exit; will retry on next valid book');
         hub.pushIntel({ type: 'risk', severity: 'warn', title: `Exit blocked for ${p.instrument}: stale book`, assets: [p.asset], source: 'paper-engine', kind: 'computed' });
@@ -227,38 +435,20 @@ class PaperEngine {
       const w = walkBook(book.bids, p.qty);
       if (!w) { this.transition(orderId, 'submitted', 'cancelled', 'no bid liquidity'); return false; }
       const fee = w.avg * w.filled * PAPER_CONFIG.takerFee;
-      // p.fees is the entry fee not yet allocated to an exit; each exit chunk carries its pro-rata share
-      const entryFeeShare = p.fees * Math.min(1, w.filled / p.qty);
-      const pnl = (w.avg - p.entry_price) * w.filled - fee - entryFeeShare;
+      let closed = false;
       db.transaction(() => {
         db.query('INSERT INTO fills (id, order_id, ts, price, qty, fee, liquidity, book_ts) VALUES (?,?,?,?,?,?,?,?)').run(uid('f'), orderId, now(), w.avg, w.filled, fee, 'taker', book.ts);
         db.query('UPDATE orders SET filled_qty=?, avg_price=?, fees=? WHERE id=?').run(w.filled, w.avg, fee, orderId);
         this.transition(orderId, 'submitted', w.filled >= p.qty * 0.999 ? 'filled' : 'partially_filled', reason);
-        this.cash += w.avg * w.filled - fee;
-        this.realized += pnl;
-        if (w.filled >= p.qty * 0.999) {
-          // totals over every exit chunk: realized P&L accumulates, fees and exit price come from all fills
-          const tot = db.query(`SELECT SUM(f.fee) AS fees, SUM(CASE WHEN o.intent='exit' THEN f.price*f.qty END) / SUM(CASE WHEN o.intent='exit' THEN f.qty END) AS exitAvg
-            FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.position_id=?`).get(p.id) as { fees: number; exitAvg: number };
-          db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=COALESCE(realized_pnl,0)+?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=? WHERE id=?`)
-            .run(now(), tot.exitAvg, pnl, tot.fees, orderId, reason, p.mfe, p.mae, p.id);
-          this.positions.delete(p.id);
-          this.lastExitAt.set(p.instrument, now());
-          paperBus.emit('position', { ...p, status: 'closed', exit_reason: reason });
-        } else {
-          p.qty -= w.filled;
-          p.fees -= entryFeeShare;
-          db.query('UPDATE positions SET qty=?, fees=?, realized_pnl=COALESCE(realized_pnl,0)+? WHERE id=?').run(p.qty, p.fees, pnl, p.id);
-        }
-        this.persistAccount();
+        closed = this.applyExitFill(p, orderId, w.avg, w.filled, fee, reason);
       })();
-      audit('paper-engine', 'exit_filled', { positionId, reason, price: w.avg, pnl });
       paperBus.emit('order', this.order(orderId));
-      return true;
+      return closed;
     } catch (e) {
       log('error', 'paper', `exit ${positionId}: ${(e as Error).message}`);
       return false;
     } finally {
+      // A rejected or partial market exit leaves the position open; the monitor retries on the next valid book.
       this.exitsInFlight.delete(positionId);
     }
   }
@@ -268,13 +458,17 @@ class PaperEngine {
   setKill(on: boolean, actor: string) {
     this.killed = on;
     setSetting('kill_switch', on);
-    audit(actor, on ? 'kill_switch_on' : 'kill_switch_off', { openPositions: this.positions.size });
-    // No resting orders exist in this paper engine (market orders only), so nothing remains to cancel.
-    hub.pushIntel({ type: 'risk', severity: 'critical', title: on ? 'KILL SWITCH ENGAGED — new orders blocked' : 'Kill switch released', body: on ? `${this.positions.size} open paper position(s) remain; flatten separately if desired.` : undefined, assets: [], source: actor, kind: 'observed' });
+    // The kill switch cancels resting ENTRY orders (new risk). Resting take-profits stay: they only reduce exposure.
+    const cancelled = on ? [...this.working.values()].filter((w) => w.kind === 'entry') : [];
+    for (const w of cancelled) this.cancelWorking(w, 'kill switch', true);
+    audit(actor, on ? 'kill_switch_on' : 'kill_switch_off', { openPositions: this.positions.size, cancelledEntries: cancelled.length });
+    hub.pushIntel({ type: 'risk', severity: 'critical', title: on ? 'KILL SWITCH ENGAGED — new orders blocked' : 'Kill switch released',
+      body: on ? `${cancelled.length} resting entry order(s) cancelled; ${this.positions.size} open paper position(s) remain; flatten separately if desired.` : undefined, assets: [], source: actor, kind: 'observed' });
   }
 
   async flattenAll(actor: string) {
     audit(actor, 'flatten_all', { n: this.positions.size });
+    for (const w of [...this.working.values()]) if (w.kind === 'entry' && !w.positionId) this.cancelWorking(w, 'flatten');
     const ids = [...this.positions.keys()];
     const results = await Promise.all(ids.map((id) => this.exit(id, 'operator_flatten')));
     return { requested: ids.length, closed: results.filter(Boolean).length };
@@ -306,7 +500,7 @@ class PaperEngine {
   }
 
   resetAccount(actor: string) {
-    if (this.positions.size) throw new Error('close all positions before resetting the paper account');
+    if (this.positions.size || this.working.size) throw new Error('close all positions and cancel resting orders before resetting the paper account');
     this.cash = PAPER_CONFIG.startingCash; this.realized = 0; this.peakEquity = PAPER_CONFIG.startingCash;
     this.persistAccount();
     audit(actor, 'paper_account_reset', {});

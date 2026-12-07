@@ -29,6 +29,7 @@ failure. RISK shows recent decisions and rejection counts by check; ALPHA shows 
 | `maxOrdersPerHour` | 10 | Entry rate limit |
 | `maxCostToTarget` | 35% | Round-trip fees + spread vs distance to target |
 | `leverage` | 1 | No leverage in paper |
+| `limitEntryTtlMs` | 120 000 | A resting limit entry's unfilled remainder is cancelled after this |
 
 ## Checks, in order
 
@@ -47,8 +48,9 @@ failure. RISK shows recent decisions and rejection counts by check; ALPHA shows 
 | `stop_defined` | entries | No stop below the reference price |
 | `asset_concentration`, `gross_exposure`, `correlated_exposure` | entries | Limits above, including the new order |
 | `spread` | entries | Spread above limit |
-| `book_participation`, `slippage`, `liquidity` | entries | Order too large for visible depth, or the book cannot fill it |
-| `cost_vs_target` | entries | Costs consume too much of the expected move |
+| `limit_price` | limit entries | Post-only violated: a buy limit at or above the best ask (it would take liquidity), or a limit price that differs from the reference price |
+| `book_participation`, `slippage`, `liquidity` | entries | Order too large for visible depth, or the book cannot fill it. For a limit order, participation is measured against the bid depth it joins, and slippage passes because it fills at its price or not at all |
+| `cost_vs_target` | entries | Costs consume too much of the expected move (limit entry: maker fee in, taker fee out) |
 
 Sizing: `qty = min(equity × riskPerTradePct / (ref − stop), equity × maxPositionPct × leverage / ref)`.
 
@@ -61,11 +63,33 @@ Sizing: `qty = min(equity × riskPerTradePct / (ref − stop), equity × maxPosi
 
 ## Paper execution model
 
-- Approved orders fill after a 250 ms simulated latency by walking the **live** Coinbase L2 book at that moment.
-- Taker fee 0.25% per leg (`AXON_TAKER_FEE`). Longs are marked at the best bid.
-- Stops, targets and time stops are monitored on every book update.
-- Order states: `new → approved → submitted → filled | partially_filled | cancelled`, or `new → rejected`.
-  Illegal transitions throw. On restart, in-flight orders are cancelled with `restart_recovery`, never retried.
+Two order styles, chosen with `AXON_ORDER_STYLE` (default `limit`):
+
+- **Limit (default).** Entries are post-only limit buys at the live best bid. They rest and fill only from real
+  Coinbase trades, under a conservative queue model:
+  - the order joins the back of the displayed queue at its price; trades printed before it became active (placement
+    \+ 250 ms) are ignored;
+  - only sell-aggressor prints at our price consume the queue, and only the overflow fills us. Cancellations ahead of
+    us are invisible and never credited, so the model fills later than reality, not earlier;
+  - a print below our price means our level was cleared: the remainder fills at our price (never better);
+  - if the displayed asks fall to or below our price, we fill at our price up to the crossing size;
+  - trades with an unknown aggressor side never consume queue; if our level was not visible when we joined, only
+    trade-throughs and crosses fill us. A touch is never a fill.
+  - Unfilled entries are cancelled after `limitEntryTtlMs`. A partly filled entry keeps its position.
+  - Once the entry is complete (or expires partly filled), a **take-profit rests** as a limit sell at the target under
+    the same model. Stops and time stops are **market** orders: an exit must happen. A stop cancels the resting
+    take-profit before it sells.
+  - Maker fee 0.15% (`AXON_MAKER_FEE`) on resting fills, taker fee 0.25% (`AXON_TAKER_FEE`) on market fills. Both are
+    assumptions; set them to your venue tier.
+- **Market.** Approved orders fill after a 250 ms simulated latency by walking the **live** Coinbase L2 book at that
+  moment. Every exit is a market order. Taker fee on both legs.
+
+Both styles: longs are marked at the best bid; stops, targets and time stops are monitored on every book update.
+Order states: `new → approved → submitted → filled | partially_filled | cancelled`, `new → rejected`, and for resting
+orders `submitted → working → filled | partially_filled | cancelled`. Illegal transitions throw. On restart, every
+non-terminal order (including resting limits) is cancelled with `restart_recovery` and never retried; open positions
+then get a fresh resting take-profit. The kill switch cancels resting entries but keeps take-profits, since those only
+reduce exposure. A resting entry counts as holding its instrument and reserves its notional in the exposure checks.
 
 ## Live trading
 

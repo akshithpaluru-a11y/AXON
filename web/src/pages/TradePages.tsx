@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { usePoll, useStore } from '../lib/store';
 import { post } from '../lib/api';
 import { px, pct, usd, cls, num, tUtc, dUtc, bps, sym, qty, ok } from '../lib/fmt';
-import { Card, Badge } from '../components/Layout';
+import { Card, Badge, OrderBadge, OrderType } from '../components/Layout';
 import { MiniChart } from '../components/MiniChart';
 
 export function ExecPage() {
@@ -10,21 +10,25 @@ export function ExecPage() {
   const { data } = usePoll<any>('/paper/orders?limit=300', 5000, [tick]);
   const [open, setOpen] = useState<string | null>(null);
   const detail = usePoll<any>(open ? `/paper/orders/${open}` : null, 0, [open]).data;
+  const acct = usePoll<any>('/paper/account', 5000, [tick]).data;
   const fills = (data?.items ?? []).filter((o: any) => o.status === 'filled' && o.intent === 'entry');
   const slip = fills.map((o: any) => o.slippage_bps).filter(ok);
   const lat = fills.map((o: any) => o.latency_ms).filter(ok).sort((a: number, b: number) => a - b);
   return (
-    <div className="grid" style={{ gridTemplateColumns: '1fr 440px', height: '100%', padding: 6 }}>
+    <div className="grid" style={{ gridTemplateColumns: '1fr 360px', height: '100%', padding: 6 }}>
       <Card title="Paper execution" right={<span className="dim2">{fills.length} entry fills · avg slippage {slip.length ? bps(slip.reduce((a: number, b: number) => a + b, 0) / slip.length) : '—'} · latency p50 {lat.length ? `${lat[Math.floor(lat.length / 2)]}ms` : '—'}</span>} bodyStyle={{ padding: 0 }}>
+        {acct && <div className="dim2" style={{ padding: '4px 8px', borderBottom: '1px solid var(--line)' }}>
+          Entries: <span className="blue">{acct.orderStyle === 'limit' ? 'LIMIT, post-only at the bid; take-profit rests' : 'MARKET'}</span> · fees maker {pct(acct.makerFee, 2, false)} / taker {pct(acct.takerFee, 2, false)} (assumed) · {acct.working.length} resting order{acct.working.length === 1 ? '' : 's'}
+        </div>}
         <table className="t">
-          <thead><tr><th>Time</th><th>Client id</th><th>Instrument</th><th>Side</th><th>Intent</th><th className="r">Qty</th><th className="r">Ref</th><th className="r">Avg</th><th className="r">Slip</th><th className="r">Fees</th><th>Status</th></tr></thead>
+          <thead><tr><th>Time</th><th>Client id</th><th>Instrument</th><th>Side</th><th>Intent</th><th>Type</th><th className="r">Qty</th><th className="r">Ref</th><th className="r">Avg</th><th className="r">Slip</th><th className="r">Fees</th><th>Status</th></tr></thead>
           <tbody>
-            {data?.items.length === 0 && <tr><td colSpan={11} className="dim2">No orders yet.</td></tr>}
+            {data?.items.length === 0 && <tr><td colSpan={12} className="dim2">No orders yet.</td></tr>}
             {data?.items.map((o: any) => (
               <tr key={o.id} onClick={() => setOpen(o.id)} className={open === o.id ? 'sel' : ''} style={{ cursor: 'pointer' }}>
-                <td>{tUtc(o.ts)}</td><td className="dim">{o.client_order_id}</td><td className="amb">{sym(o.instrument)}</td><td className={o.side === 'buy' ? 'up' : 'dn'}>{o.side}</td><td>{o.intent}</td>
+                <td>{tUtc(o.ts)}</td><td className="dim" title={o.client_order_id}>{o.client_order_id.length > 14 ? `${o.client_order_id.slice(0, 13)}…` : o.client_order_id}</td><td className="amb">{sym(o.instrument)}</td><td className={o.side === 'buy' ? 'up' : 'dn'}>{o.side}</td><td>{o.intent}</td><td><OrderType o={o} /></td>
                 <td className="r">{qty(o.qty)}</td><td className="r dim">{px(o.ref_price)}</td><td className="r">{px(o.avg_price)}</td><td className="r">{bps(o.slippage_bps)}</td><td className="r">{usd(o.fees)}</td>
-                <td><Badge s={o.status === 'filled' ? 'ok' : o.status === 'rejected' ? 'rejected' : 'pending'}>{o.status}</Badge></td>
+                <td><OrderBadge status={o.status} /></td>
               </tr>
             ))}
           </tbody>

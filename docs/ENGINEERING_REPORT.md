@@ -1,7 +1,7 @@
 # AXON engineering report
 
 Build date: 2026-12-07. Scope: the AXON master prompt, the visual reference book and `Axon.Main`.
-Codebase: ~7,900 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 75 tests.
+Codebase: ~8,500 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 88 tests.
 
 ## Summary
 
@@ -25,6 +25,15 @@ update, exited at $47,097.00 on its 20-second time stop, and the ledger reconcil
 main obstacle for any short-horizon strategy. The entry in that run was created by the script, not by a strategy
 signal, so it proves execution, not a strategy.
 
+Limit orders were then added, and are now the default entry style: a post-only buy that rests at the best bid and
+fills only from real trades, plus a resting take-profit (details in the [risk policy](AXON_RISK_POLICY.md)). The
+`--limit` proof run on 2026-12-07 rested 0.31758318 BTC at the live bid of $47,231.72 with 0.00022 BTC queued ahead.
+460 ms later a real Coinbase print at $47,228.71 traded through that price, so the order filled in full at
+$47,231.72 as maker (fee $22.50). The take-profit then rested at $48,176.35. At the 60-second time stop it was
+cancelled and the position sold at market at $47,175.97 (fee $37.46). The ledger reconciled at −$77.66: −$17.71 of
+price move and $59.96 of fees, against $74.99 of fees for the same size with two taker legs. The fill also shows
+the usual cost of resting bids: they fill when price is falling through them (MAE −16 bps within the minute).
+
 ## Implemented and verified
 
 | Area | Verification |
@@ -36,6 +45,7 @@ signal, so it proves execution, not a strategy.
 | Risk gate | 21 tests: every rejection path, fail-closed on a missing book, kill switch blocks entries but allows exits, pure function |
 | Paper ledger | Idempotent client order ids, persisted rejection reasons, restart recovery cancels in-flight orders, policy changes need a reason |
 | Full trade lifecycle | 9 tests on a fixture book: entry fill, target, stop, time stop, exit retry after a stale book, partial entry and partial exit, kill switch + flatten, restart with open positions, ledger reconciliation. Plus the live proof run above |
+| Limit orders | 13 tests: post-only rejection, queue position (pre-activation, buy-side and unknown-side prints ignored), overflow fill, trade-through, book cross, resting take-profit (a touch is not a fill), stop cancelling the take-profit, expiry with and without a partial fill, reserved exposure, kill switch, restart re-placing take-profits, fee-complete ledger. Mutation checks: crediting the queue, removing trade-through fills, or letting unknown-side prints fill each fail the suite. Plus the live `--limit` run above |
 | Backtester | Next-bar-open entries, stop-first ordering, gap fills, two-leg fees, no lookahead; mutation check confirmed |
 | News and memory | Sanitization, injected instructions inert, link filtering, ambiguous tickers; point-in-time memory excludes future outcomes |
 | API security | Loopback bind, client header and local-origin checks, rate limit, NaN-safe JSON |
@@ -83,8 +93,12 @@ signal, so it proves execution, not a strategy.
 - Binance.US prices are often thin. Its frequent cross-venue deviations are real, and are flagged "not an
   executable arbitrage".
 - The orchestrator score (`orch-v1`) is a transparent rule set, not a fitted model. Its rules are listed on ALPHA.
-- Fees dominate short trades: 0.25% taker per side means a 0.5% move is needed to break even. Lower fee tiers or
-  maker (limit) orders would change this; limit orders are not implemented.
+- Fees dominate short trades. With limit entries a round trip costs 0.30% when the take-profit fills as maker, and
+  0.40% when a stop or time stop exits at market (market style: 0.50%). Both rates are assumptions to set to the real
+  venue tier. The fill model cannot see cancellations ahead in the queue, so it fills later than reality,
+  and it does not model the price impact of our own resting order.
+- The backtester still models market entries at the next bar's open. It does not model missed limit fills or the
+  adverse selection of resting bids, so walk-forward results do not yet reflect the limit path.
 - The current strategy set shows negative out-of-sample expectancy on recent history, so expect few or no
   paper trades until research finds something that survives walk-forward.
 - Verified in headless Chromium at 1600×900 only; no other browsers or screen sizes were tested.

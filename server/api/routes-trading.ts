@@ -81,7 +81,9 @@ post('/risk/kill', async (req) => { const b = await body(req); paper.setKill(!!b
 post('/risk/flatten', async () => paper.flattenAll(ACTOR));
 
 // ---------- paper ----------
-get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash, positions: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument) })) }));
+get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash,
+  orderStyle: PAPER_CONFIG.orderStyle, makerFee: PAPER_CONFIG.makerFee, takerFee: PAPER_CONFIG.takerFee,
+  working: [...paper.working.values()].map(({ req: _r, ...w }) => w), positions: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument) })) }));
 get('/paper/orders', (_r, _p, url) => ({ items: (getDb().query('SELECT * FROM orders ORDER BY ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, evidence: pj(r.evidence) })) }));
 get('/paper/orders/:id', (_r, p) => {
   const db = getDb();

@@ -12,7 +12,7 @@ import { primaryId } from '../core/registry';
 import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
-import { paper, paperBus } from '../trading/paper';
+import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal } from '../trading/research';
 import { recentNews } from './news';
 import { remember } from './memory';
@@ -184,7 +184,14 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
     return { summary: `${asset} ${s.id} expired before routing` };
   }
   const book = hub.books.get(instrument);
-  const ref = book?.valid && book.asks[0] ? book.asks[0].p : sig.ref;
+  // Limit style joins the best bid (post-only, maker fee, fill not guaranteed); market style pays the ask.
+  const limit = PAPER_CONFIG.orderStyle === 'limit';
+  const top = limit ? book?.bids[0] : book?.asks[0];
+  if (limit && !(book?.valid && top)) {
+    recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'no valid book to price a limit order', parts: scored.parts } });
+    return { summary: `${asset} ${s.id} rejected: no valid book` };
+  }
+  const ref = book?.valid && top ? top.p : sig.ref;
   if (ref >= sig.target || ref <= sig.stop) {
     recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts: scored.parts } });
     return { summary: `${asset} ${s.id} rejected: price moved past levels` };
@@ -193,7 +200,8 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   const clientOrderId = 'ax-' + sha(`${s.id}|${instrument}|${sig.barTime}`).slice(0, 20);
   const res = await A07.job(`paper entry ${asset} ${s.id}`, async () => {
     const r = await paper.submitEntry({
-      intent: { clientOrderId, instrumentId: instrument, asset, side: 'buy', purpose: 'entry', refPrice: ref, stop: sig.stop, target: sig.target, strategyId: `${s.id}@${s.version}`, createdAt: now(), mode: 'paper' },
+      intent: { clientOrderId, instrumentId: instrument, asset, side: 'buy', purpose: 'entry', refPrice: ref, stop: sig.stop, target: sig.target, strategyId: `${s.id}@${s.version}`, createdAt: now(), mode: 'paper',
+        ...(limit ? { orderType: 'limit' as const, limitPrice: ref } : { orderType: 'market' as const }) },
       agent: 'A07-execution', confidence: scored.score / 100, rationale: sig.rationale, evidence: { parts: scored.parts, signal: sig.evidence },
       invalidation: `price <= ${sig.stop.toPrecision(6)}`, timeStopAt: now() + sig.maxBars * tfMs(tf as any), strategyApproved: true,
       correlations: shared.correlations[asset] ?? {}, candidateId: candId,
@@ -215,7 +223,8 @@ export function startTradingAgents() {
     }));
   });
   let lastMonitor = 0;
-  hub.bus.on('book', () => { if (now() - lastMonitor > 250 && paper.positions.size) { lastMonitor = now(); paper.monitor(); } });
+  hub.bus.on('book', () => { if (now() - lastMonitor > 250 && paper.hasActivity()) { lastMonitor = now(); paper.monitor(); } });
+  hub.bus.on('trade', (t) => paper.onTrade(t)); // resting limit orders fill only from real prints
   paperBus.on('position', (p) => {
     if (p.status === 'closed') remember({ kind: 'decision', source: 'paper-engine', asset: p.asset, agent: 'A07-execution', content: `Closed ${p.strategy} ${p.asset} (${p.exit_reason})`, evidence: { positionId: p.id } });
   });

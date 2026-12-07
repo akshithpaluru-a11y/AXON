@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { usePoll, useStore, select } from '../lib/store';
 import { post } from '../lib/api';
 import { px, qty, usd, pct, cls, tUtc, sym, bps } from '../lib/fmt';
-import { Badge } from './Layout';
+import { Badge, OrderBadge, OrderType } from './Layout';
 
 const TABS = ['POSITIONS', 'ORDERS', 'FILLS', 'RISK GATE', 'AGENT LOG'] as const;
 
@@ -71,14 +71,14 @@ function Orders({ tick }: { tick: number }) {
   const { data } = usePoll<any>('/paper/orders?limit=100', 5000, [tick]);
   return (
     <table className="t">
-      <thead><tr><th>Time</th><th>Instrument</th><th>Side</th><th>Intent</th><th className="r">Qty</th><th className="r">Filled</th><th className="r">Avg</th><th className="r">Slip</th><th className="r">Lat</th><th>Status</th><th>Strategy / agent</th><th>Reason</th></tr></thead>
+      <thead><tr><th>Time</th><th>Instrument</th><th>Side</th><th>Intent</th><th>Type</th><th className="r">Qty</th><th className="r">Filled</th><th className="r">Avg</th><th className="r">Slip</th><th className="r">Lat</th><th>Status</th><th>Strategy / agent</th><th>Reason</th></tr></thead>
       <tbody>
-        {data?.items.length === 0 && <tr><td colSpan={12} className="dim2">No paper orders yet.</td></tr>}
+        {data?.items.length === 0 && <tr><td colSpan={13} className="dim2">No paper orders yet.</td></tr>}
         {data?.items.map((o: any) => (
           <tr key={o.id}>
-            <td>{tUtc(o.ts)}</td><td className="amb">{sym(o.instrument)}</td><td className={o.side === 'buy' ? 'up' : 'dn'}>{o.side.toUpperCase()}</td><td>{o.intent}</td>
+            <td>{tUtc(o.ts)}</td><td className="amb">{sym(o.instrument)}</td><td className={o.side === 'buy' ? 'up' : 'dn'}>{o.side.toUpperCase()}</td><td>{o.intent}</td><td><OrderType o={o} /></td>
             <td className="r">{qty(o.qty)}</td><td className="r">{qty(o.filled_qty)}</td><td className="r">{px(o.avg_price)}</td><td className="r">{bps(o.slippage_bps)}</td><td className="r">{o.latency_ms ? `${o.latency_ms}ms` : '—'}</td>
-            <td><Badge s={o.status === 'filled' ? 'ok' : o.status === 'rejected' ? 'rejected' : 'pending'}>{o.status}</Badge></td>
+            <td><OrderBadge status={o.status} /></td>
             <td className="dim">{o.strategy} · {o.agent}</td><td className="dim ell" style={{ maxWidth: 380 }} title={o.reject_reason ?? o.rationale}>{o.reject_reason ?? o.rationale}</td>
           </tr>
         ))}

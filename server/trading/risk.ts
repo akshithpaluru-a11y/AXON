@@ -23,13 +23,14 @@ export interface RiskPolicy {
   maxOrdersPerHour: number;
   maxCostToTarget: number;        // round-trip cost / (target - entry)
   leverage: number;               // paper default 1 (no leverage)
+  limitEntryTtlMs: number;        // resting limit entries are cancelled after this (unfilled remainder)
 }
 
 export const DEFAULT_POLICY: RiskPolicy = {
   maxOpenPositions: 5, riskPerTradePct: 0.005, maxPositionPct: 0.15, maxAssetPct: 0.15, maxGrossExposurePct: 0.6,
   maxCorrelatedPct: 0.35, corrThreshold: 0.8, maxDailyLossPct: 0.02, maxDrawdownPct: 0.08, maxSpreadBps: 12,
   maxSlippageBps: 15, maxBookParticipation: 0.1, maxQuoteAgeMs: 5000, signalTtlMs: 90_000, cooldownMs: 15 * 60_000,
-  maxOrdersPerHour: 10, maxCostToTarget: 0.35, leverage: 1,
+  maxOrdersPerHour: 10, maxCostToTarget: 0.35, leverage: 1, limitEntryTtlMs: 120_000,
 };
 
 export interface OrderIntent {
@@ -38,7 +39,9 @@ export interface OrderIntent {
   asset: string;
   side: 'buy' | 'sell';
   purpose: 'entry' | 'exit';
-  refPrice: number;
+  refPrice: number;               // for limit orders this is the limit price
+  orderType?: 'market' | 'limit'; // default market
+  limitPrice?: number;            // post-only: must not cross the opposite best price
   stop?: number;
   target?: number;
   strategyId: string;
@@ -62,7 +65,8 @@ export interface RiskState {
   venueLive: boolean;
   book: BookSnapshot | null;
   correlations: Record<string, number>;   // corr of new asset with each held asset
-  feeRate: number;
+  feeRate: number;                // taker
+  makerFeeRate?: number;          // resting (limit) fills; defaults to the taker rate if absent
 }
 
 export interface Check { name: string; pass: boolean; detail: string; value?: number; limit?: number }
@@ -113,11 +117,32 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     add('correlated_exposure', corrExp / s.equity <= p.maxCorrelatedPct + 1e-9, `correlated exposure ${((corrExp / s.equity) * 100).toFixed(1)}%`, corrExp / s.equity, p.maxCorrelatedPct);
   }
 
+  const isLimit = intent.orderType === 'limit';
   if (bookOk && book) {
     const mid = (book.bids[0].p + book.asks[0].p) / 2;
     const spread = ((book.asks[0].p - book.bids[0].p) / mid) * 1e4;
     add('spread', spread <= p.maxSpreadBps || isExit, `spread ${spread.toFixed(2)} bps`, spread, p.maxSpreadBps);
-    if (!isExit && qty > 0) {
+    if (!isExit && isLimit) {
+      const lp = intent.limitPrice;
+      const opp = intent.side === 'buy' ? book.asks[0].p : book.bids[0].p;
+      const okLp = lp !== undefined && lp > 0 && (intent.side === 'buy' ? lp < opp : lp > opp) && Math.abs(lp - intent.refPrice) < 1e-9 * lp;
+      add('limit_price', okLp, `post-only ${intent.side} limit ${lp} vs best ${intent.side === 'buy' ? 'ask' : 'bid'} ${opp}`);
+    }
+    if (!isExit && qty > 0 && isLimit) {
+      // A resting order takes no liquidity: size it against the depth it joins, assume no slippage, and say plainly
+      // that the fill is not guaranteed. Costs: maker fee in, taker fee out (exits by stop are market orders).
+      const levels = intent.side === 'buy' ? book.bids : book.asks;
+      const sideDepth = levels.filter((l) => Math.abs(l.p - mid) / mid <= 0.005).reduce((a, l) => a + l.p * l.s, 0);
+      add('book_participation', sideDepth > 0 && notional / sideDepth <= p.maxBookParticipation, `order ${(notional / Math.max(sideDepth, 1) * 100).toFixed(1)}% of resting depth it joins within 50 bps`, notional / Math.max(sideDepth, 1), p.maxBookParticipation);
+      estFill = intent.refPrice; slipBps = 0;
+      add('slippage', true, 'limit order: fills at the limit price or not at all (fill not guaranteed)');
+      if (intent.target !== undefined) {
+        const roundTrip = intent.refPrice * ((s.makerFeeRate ?? s.feeRate) + s.feeRate);
+        const reward = intent.target - intent.refPrice;
+        const ratio = reward > 0 ? roundTrip / reward : Infinity;
+        add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance (maker in, taker out)`, ratio, p.maxCostToTarget);
+      }
+    } else if (!isExit && qty > 0) {
       const levels = intent.side === 'buy' ? book.asks : book.bids;
       const w = walkBook(levels, qty);
       const sideDepth = levels.filter((l) => Math.abs(l.p - mid) / mid <= 0.005).reduce((a, l) => a + l.p * l.s, 0);

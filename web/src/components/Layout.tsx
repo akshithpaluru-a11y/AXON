@@ -55,4 +55,8 @@ export function Card({ title, right, children, style, bodyStyle }: { title: Reac
 }
 
 export const Badge = ({ s, children }: { s: string; children?: React.ReactNode }) => <span className={`b ${s}`}>{children ?? s}</span>;
+/** Order status badge: resting limit orders show as WORKING (blue). */
+export const OrderBadge = ({ status }: { status: string }) => <Badge s={status === 'filled' ? 'ok' : status === 'rejected' ? 'rejected' : status === 'working' ? 'running' : 'pending'}>{status}</Badge>;
+/** MKT, or LMT with its limit price. */
+export const OrderType = ({ o }: { o: { type: string; limit_price?: number | null } }) => <span className={o.type === 'limit' ? 'blue' : 'dim'} title={o.type === 'limit' ? 'Post-only limit order: rests on the book, fills only from real trades, maker fee' : 'Market order: walks the live book, taker fee'}>{o.type === 'limit' ? `LMT ${o.limit_price ?? ''}` : 'MKT'}</span>;
 export const KindBadge = ({ k }: { k: string }) => <span className={`b ${k === 'observed' ? 'obs' : k === 'computed' ? 'cmp' : 'inf'}`} title={k === 'observed' ? 'Observed fact reported by a venue/source' : k === 'computed' ? 'Deterministically computed from observed data' : 'Inference — not a fact'}>{k === 'observed' ? 'OBS' : k === 'computed' ? 'CALC' : 'INF'}</span>;
