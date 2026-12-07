@@ -1,0 +1,158 @@
+// Agents, risk, paper trading, research and system API. All mutations are audited.
+import { get, post, body, q, qn, need, ApiError } from './http';
+import { agents } from '../agents/runtime';
+import { paper, PAPER_CONFIG } from '../trading/paper';
+import { DEFAULT_POLICY } from '../trading/risk';
+import { listStrategies, setStrategyStage, listProposals, decideProposal, runResearch, saveBacktest, researchStats } from '../trading/research';
+import { strategyById, STRATEGIES } from '../trading/strategies';
+import { SCORING_RULES, SCORING_VERSION, SCORE_THRESHOLD } from '../agents/trading-agents';
+import { historyForResearch } from '../market/candles';
+import { primaryId, ASSET_IDS } from '../core/registry';
+import { getDb, pj } from '../core/db';
+import { now, recentLogs, httpStats } from '../core/util';
+import { tradeStats, maxDrawdown } from '../../shared/stats';
+import { llmStatus, llmUsage } from '../agents/llm';
+import { krakenStats } from '../adapters/kraken';
+import { barStats } from '../analytics/bars';
+import { boot } from '../boot';
+
+const ACTOR = 'operator';
+
+get('/boot', () => boot.snapshot());
+get('/system', () => ({
+  asOf: now(), mode: paper.mode, uptimeMs: now() - boot.startedAt,
+  live: { available: false, reason: 'Live trading is not implemented in this build. No code path places real orders and no exchange credentials are accepted.' },
+  llm: llmStatus(), llmUsage, http: httpStats, krakenBook: krakenStats, bars: barStats, research: researchStats,
+  paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, takerFeeNote: 'assumption; override with AXON_TAKER_FEE', latencyMs: PAPER_CONFIG.latencyMs, fillModel: 'market orders walk the live Coinbase L2 book after simulated latency' },
+}));
+get('/logs', (_r, _p, url) => ({ lines: recentLogs(qn(url, 'n', 300, 1, 2000)) }));
+get('/audit', (_r, _p, url) => ({ items: (getDb().query('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 1000)) as any[]).map((r) => ({ ...r, detail: pj(r.detail) })) }));
+
+// ---------- agents ----------
+get('/agents', () => ({ asOf: now(), agents: [...agents.values()].map((a) => a.snapshot()) }));
+get('/agents/jobs', (_r, _p, url) => {
+  const a = q(url, 'agent');
+  const n = qn(url, 'limit', 100, 1, 1000);
+  const rows = a ? getDb().query('SELECT * FROM agent_jobs WHERE agent=? ORDER BY started_at DESC LIMIT ?').all(a, n) : getDb().query('SELECT * FROM agent_jobs ORDER BY started_at DESC LIMIT ?').all(n);
+  return { items: (rows as any[]).map((r) => ({ ...r, outputs: pj(r.outputs) })) };
+});
+const agent = (id: string) => { const a = agents.get(id); if (!a) throw new ApiError(404, 'unknown agent'); return a; };
+post('/agents/:id/pause', (_r, p) => { agent(p.id).configure({ paused: true }, ACTOR); return agent(p.id).snapshot(); });
+post('/agents/:id/resume', (_r, p) => { agent(p.id).configure({ paused: false }, ACTOR); return agent(p.id).snapshot(); });
+post('/agents/:id/configure', async (req, p) => {
+  const b = await body(req);
+  const patch: any = {};
+  if (b.intervalMs !== undefined) patch.intervalMs = b.intervalMs === null ? null : Number(b.intervalMs);
+  if (b.assets !== undefined) { if (!Array.isArray(b.assets)) throw new ApiError(400, 'assets must be an array'); patch.assets = b.assets.map(String); }
+  if (b.permittedStrategies !== undefined) {
+    if (!Array.isArray(b.permittedStrategies) || !b.permittedStrategies.every((s: string) => strategyById.has(s))) throw new ApiError(400, 'unknown strategy');
+    patch.permittedStrategies = b.permittedStrategies;
+  }
+  agent(p.id).configure(patch, ACTOR);
+  return agent(p.id).snapshot();
+});
+post('/agents/:id/run', async (_r, p) => {
+  const a = agent(p.id);
+  if (!a.def.run) throw new ApiError(400, 'agent is event-driven');
+  const res = await a.job('manual run (operator)', a.def.run);
+  return { result: res, agent: a.snapshot() };
+});
+
+// ---------- risk ----------
+get('/risk', () => {
+  const e = paper.equity();
+  const db = getDb();
+  return {
+    asOf: now(), killed: paper.killed, mode: paper.mode, policy: paper.policy, policyVersion: paper.policyVersion, defaults: DEFAULT_POLICY,
+    account: { ...e, peak: paper.peakEquity, dayStartEquity: paper.dayStart.day >= 0 ? paper.dayStart.equity : e.equity, dailyLoss: paper.dayStart.day >= 0 ? Math.max(0, 1 - e.equity / paper.dayStart.equity) : 0, drawdown: paper.peakEquity ? 1 - e.equity / paper.peakEquity : 0, grossPct: e.equity ? e.exposure / e.equity : 0 },
+    decisions: (db.query('SELECT * FROM risk_decisions ORDER BY ts DESC LIMIT 100').all() as any[]).map((r) => ({ ...r, checks: pj(r.checks) })),
+    history: db.query('SELECT version, ts, changed_by, note FROM risk_policy ORDER BY version DESC LIMIT 20').all(),
+    rejectionsByCheck: rejectionHistogram(),
+  };
+});
+function rejectionHistogram() {
+  const rows = getDb().query('SELECT checks FROM risk_decisions WHERE approved=0 AND ts>?').all(now() - 86_400_000) as any[];
+  const h: Record<string, number> = {};
+  for (const r of rows) for (const c of pj<any[]>(r.checks, [])) if (!c.pass) h[c.name] = (h[c.name] ?? 0) + 1;
+  return h;
+}
+post('/risk/policy', async (req) => { const b = await body(req); return paper.updatePolicy(b.patch ?? {}, ACTOR, String(b.note ?? '').slice(0, 200)); });
+post('/risk/kill', async (req) => { const b = await body(req); paper.setKill(!!b.on, ACTOR); return { killed: paper.killed }; });
+post('/risk/flatten', async () => paper.flattenAll(ACTOR));
+
+// ---------- paper ----------
+get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash, positions: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument) })) }));
+get('/paper/orders', (_r, _p, url) => ({ items: (getDb().query('SELECT * FROM orders ORDER BY ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, evidence: pj(r.evidence) })) }));
+get('/paper/orders/:id', (_r, p) => {
+  const db = getDb();
+  const o = db.query('SELECT * FROM orders WHERE id=?').get(p.id) as any;
+  if (!o) throw new ApiError(404, 'unknown order');
+  const rd = db.query('SELECT * FROM risk_decisions WHERE client_order_id=? ORDER BY ts DESC LIMIT 1').get(o.client_order_id) as any;
+  return { order: { ...o, evidence: pj(o.evidence) }, events: db.query('SELECT * FROM order_events WHERE order_id=? ORDER BY id').all(p.id), fills: db.query('SELECT * FROM fills WHERE order_id=?').all(p.id), risk: rd ? { ...rd, checks: pj(rd.checks) } : null };
+});
+get('/paper/fills', (_r, _p, url) => ({ items: getDb().query('SELECT f.*, o.instrument, o.side, o.intent FROM fills f JOIN orders o ON o.id=f.order_id ORDER BY f.ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) }));
+get('/paper/positions', (_r, _p, url) => ({ open: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument) })), closed: (getDb().query(`SELECT * FROM positions WHERE status='closed' ORDER BY closed_at DESC LIMIT ?`).all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, meta: pj(r.meta) })) }));
+get('/paper/equity', (_r, _p, url) => ({ items: getDb().query('SELECT * FROM equity_snapshots WHERE mode=? AND ts>? ORDER BY ts').all('paper', now() - qn(url, 'hours', 48, 1, 24 * 90) * 3600_000) }));
+get('/paper/performance', () => {
+  const db = getDb();
+  const closed = db.query(`SELECT * FROM positions WHERE status='closed' AND mode='paper' ORDER BY closed_at`).all() as any[];
+  const st = tradeStats(closed.map((p) => p.realized_pnl));
+  const eq = (db.query(`SELECT equity FROM equity_snapshots WHERE mode='paper' ORDER BY ts`).all() as any[]).map((r) => r.equity);
+  const byStrategy: Record<string, number[]> = {};
+  for (const p of closed) (byStrategy[p.strategy] ??= []).push(p.realized_pnl);
+  const entries = db.query(`SELECT ts FROM orders WHERE intent='entry' AND status IN ('filled','partially_filled') AND ts>?`).all(now() - 24 * 3600_000) as any[];
+  const firstEver = (db.query(`SELECT MIN(ts) t FROM orders WHERE intent='entry'`).get() as any)?.t;
+  return {
+    asOf: now(), ...st, maxDrawdown: eq.length ? maxDrawdown(eq).mdd : 0, fees: closed.reduce((a, p) => a + (p.fees ?? 0), 0),
+    avgHoldMin: closed.length ? closed.reduce((a, p) => a + (p.closed_at - p.opened_at), 0) / closed.length / 60_000 : null,
+    byStrategy: Object.fromEntries(Object.entries(byStrategy).map(([k, v]) => [k, tradeStats(v)])),
+    exitReasons: closed.reduce((m: Record<string, number>, p) => ((m[p.exit_reason] = (m[p.exit_reason] ?? 0) + 1), m), {}),
+    trades24h: entries.length, tradesPerHour24h: entries.length / 24, firstEntryAt: firstEver ?? null,
+    target: '1–5 trades/hour is an observed-frequency target only; the system never forces trades.',
+  };
+});
+post('/paper/close/:id', async (_r, p) => ({ ok: await paper.exit(p.id, 'operator_close') }));
+post('/paper/reset', () => { paper.resetAccount(ACTOR); return { ok: true }; });
+
+// ---------- orchestration ----------
+get('/candidates', (_r, _p, url) => ({ scoring: { version: SCORING_VERSION, threshold: SCORE_THRESHOLD, rules: SCORING_RULES }, items: (getDb().query('SELECT * FROM candidates ORDER BY ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, reasons: pj(r.reasons), evidence: pj(r.evidence) })) }));
+get('/signals', (_r, _p, url) => ({ items: (getDb().query('SELECT * FROM signals ORDER BY ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, evidence: pj(r.evidence) })) }));
+
+// ---------- research ----------
+get('/strategies', () => ({ items: listStrategies().map((s) => ({ ...s, grid: strategyById.get(s.id)?.grid, defaults: strategyById.get(s.id)?.defaults, minBars: strategyById.get(s.id)?.minBars })) }));
+post('/strategies/:id/stage', async (req, p) => { const b = await body(req); if (!['paper', 'research', 'retired'].includes(b.stage)) throw new ApiError(400, 'stage must be paper|research|retired'); setStrategyStage(p.id, b.stage, ACTOR); return { ok: true }; });
+get('/research/backtests', (_r, _p, url) => ({ items: (getDb().query('SELECT id, ts, strategy_id, params, instrument, tf, from_ts, to_ts, kind, config_hash FROM backtests ORDER BY ts DESC LIMIT ?').all(qn(url, 'limit', 50, 1, 500)) as any[]).map((r) => ({ ...r, params: pj(r.params) })) }));
+get('/research/backtests/:id', (_r, p) => { const r = getDb().query('SELECT * FROM backtests WHERE id=?').get(p.id) as any; if (!r) throw new ApiError(404, 'unknown backtest'); return { ...r, params: pj(r.params), result: pj(r.result) }; });
+
+async function researchInputs(b: any) {
+  const s = strategyById.get(String(b.strategyId));
+  if (!s) throw new ApiError(400, 'unknown strategy');
+  const asset = String(b.asset ?? 'BTC');
+  if (!ASSET_IDS.includes(asset)) throw new ApiError(400, 'unknown asset');
+  const days = Math.max(2, Math.min(30, Number(b.days ?? 14)));
+  const inst = primaryId(asset);
+  const bars = await historyForResearch(inst, s.tf, days);
+  if (bars.length < s.minBars + 50) throw new ApiError(409, `insufficient history: ${bars.length} bars`);
+  return { s, inst, bars, days };
+}
+post('/research/backtest', async (req) => {
+  const b = await body(req);
+  const { s, inst, bars } = await researchInputs(b);
+  const params = { ...s.defaults, ...(b.params ?? {}) };
+  for (const [k, v] of Object.entries(params)) if (typeof v !== 'number' || !Number.isFinite(v)) throw new ApiError(400, `bad param ${k}`);
+  const result = await runResearch({ kind: 'backtest', bars, strategyId: s.id, params, cfg: b.cfg });
+  const id = saveBacktest(s.id, params, inst, s.tf, bars, 'backtest', result);
+  return { id, instrument: inst, tf: s.tf, bars: bars.length, result, disclaimer: 'Historical simulation with fees, slippage and next-bar fills. Not a guarantee of future performance.' };
+});
+post('/research/walkforward', async (req) => {
+  const b = await body(req);
+  const { s, inst, bars } = await researchInputs(b);
+  const result = await runResearch({ kind: 'walkforward', bars, strategyId: s.id, folds: Math.max(2, Math.min(8, Number(b.folds ?? 4))) });
+  const id = saveBacktest(s.id, 'walk-forward grid', inst, s.tf, bars, 'walkforward', result);
+  return { id, instrument: inst, tf: s.tf, bars: bars.length, result };
+});
+get('/research/proposals', () => ({ items: listProposals() }));
+post('/research/proposals/:id/approve', async (req, p) => { const b = await body(req); decideProposal(p.id, true, ACTOR, String(b.note ?? '')); return { ok: true }; });
+post('/research/proposals/:id/reject', async (req, p) => { const b = await body(req); decideProposal(p.id, false, ACTOR, String(b.note ?? '')); return { ok: true }; });
+
+void need; void STRATEGIES;

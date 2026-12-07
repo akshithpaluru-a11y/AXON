@@ -1,0 +1,28 @@
+{
+  "name": "axon-terminal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "bun run server/index.ts",
+    "web": "vite --config web/vite.config.ts",
+    "dev": "bun run scripts/dev.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "bun run build && AXON_SERVE_WEB=1 bun run server/index.ts",
+    "test": "bun test tests",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "lightweight-charts": "5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

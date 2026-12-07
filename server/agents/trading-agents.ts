@@ -1,0 +1,223 @@
+// Trading agents: A03 quant (signals), A06 risk (deterministic gate + portfolio monitor), A07 execution
+// (the ONLY agent that can reach the paper engine), A08 research (walk-forward in a sandbox, proposals only),
+// A09 orchestrator (transparent, versioned scoring). No trade is forced: if nothing qualifies, nothing trades.
+import { register, agentBus } from './runtime';
+import { shared } from './state';
+import { barBus, bars } from '../analytics/bars';
+import { computeFeatures } from '../analytics/features';
+import { hub } from '../market/hub';
+import { getDb, j } from '../core/db';
+import { now, sha, uid, log } from '../core/util';
+import { primaryId } from '../core/registry';
+import { historyForResearch } from '../market/candles';
+import { strategyById, type StrategySignal } from '../trading/strategies';
+import { WINDOW } from '../trading/backtest';
+import { paper, paperBus } from '../trading/paper';
+import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal } from '../trading/research';
+import { recentNews } from './news';
+import { remember } from './memory';
+import { A08label } from './intel-agents';
+import { tfMs } from '../../shared/timeframes';
+
+export const SCORING_VERSION = 'orch-v1';
+export const SCORE_THRESHOLD = 60;
+export const SCORING_RULES = [
+  'base 50',
+  '+15 strategy regime matches current trend regime; otherwise REJECT (regime_mismatch)',
+  '+10 multi-timeframe trend aligned up (5m/15m/1h); -15 aligned down',
+  '-15 high-impact negative news for the asset in the last 2h',
+  '+5 book imbalance within 50 bps > +0.2; -5 if < -0.2',
+  '-10 spread > 8 bps',
+  '+5 5m volume z-score > 2',
+  '-10 any venue deviates > 25 bps from cross-venue median',
+  '-10 degraded feature quality; REJECT if insufficient',
+  `threshold ${SCORE_THRESHOLD}; signal TTL from risk policy; one order per (strategy, instrument, bar)`,
+];
+
+interface Scored { score: number; parts: { rule: string; delta: number }[]; reject: string | null }
+
+export function scoreSignal(asset: string, s: { regimes: string[] }): Scored {
+  const parts: Scored['parts'] = [{ rule: 'base', delta: 50 }];
+  const f = shared.features.get(asset) ?? computeFeatures(asset);
+  const r = shared.regimes.get(asset);
+  if (f.quality === 'insufficient') return { score: 0, parts, reject: `insufficient data: ${f.issues.join(', ')}` };
+  if (!r || !s.regimes.includes(r.trend)) return { score: 0, parts, reject: `regime_mismatch: ${r?.trend ?? 'unknown'} not in [${s.regimes.join(', ')}]` };
+  parts.push({ rule: `regime ${r.trend}`, delta: 15 });
+  const tv = shared.tech.get(asset);
+  if (tv?.aligned === 'up') parts.push({ rule: 'MTF aligned up', delta: 10 });
+  else if (tv?.aligned === 'down') parts.push({ rule: 'MTF aligned down', delta: -15 });
+  const bad = recentNews(50, asset).filter((n) => n.impact === 'high' && n.sentiment < -0.2 && n.published_at > now() - 2 * 3600_000);
+  if (bad.length) parts.push({ rule: `negative high-impact news: ${bad[0].title.slice(0, 80)}`, delta: -15 });
+  if (f.imbalance50 !== null) {
+    if (f.imbalance50 > 0.2) parts.push({ rule: `bid imbalance ${f.imbalance50.toFixed(2)}`, delta: 5 });
+    else if (f.imbalance50 < -0.2) parts.push({ rule: `ask imbalance ${f.imbalance50.toFixed(2)}`, delta: -5 });
+  }
+  if (f.spreadBps !== null && f.spreadBps > 8) parts.push({ rule: `spread ${f.spreadBps.toFixed(1)} bps`, delta: -10 });
+  if (f.volZ5m > 2) parts.push({ rule: `volume z ${f.volZ5m.toFixed(1)}`, delta: 5 });
+  const dev = Math.max(0, ...Object.values(f.venueDevBps).map(Math.abs));
+  if (dev > 25) parts.push({ rule: `venue deviation ${dev.toFixed(0)} bps`, delta: -10 });
+  if (f.quality === 'degraded') parts.push({ rule: `degraded data: ${f.issues.join(', ')}`, delta: -10 });
+  return { score: parts.reduce((a, p) => a + p.delta, 0), parts, reject: null };
+}
+
+function recordCandidate(c: { instrument: string; strategy: string; score: number; status: string; reasons: unknown; evidence: unknown; costs?: unknown; expiresAt: number; regime?: string; orderId?: string }) {
+  const id = uid('c');
+  getDb().query('INSERT INTO candidates (id, ts, instrument, strategy, direction, score, status, reasons, evidence, costs, expires_at, order_id, regime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, now(), c.instrument, c.strategy, 'long', c.score, c.status, j(c.reasons), j(c.evidence), j(c.costs ?? null), c.expiresAt, c.orderId ?? null, c.regime ?? null);
+  return id;
+}
+
+export const A03 = register({
+  id: 'A03-quant', name: 'Quant Strategy', role: 'Evaluates approved, versioned strategies on each closed 5m bar (same code path as backtests)',
+  kind: 'deterministic', tools: ['get_bars', 'evaluate_strategy', 'write_signal'], dataSources: ['Coinbase official 5m bars'],
+  intervalMs: null, timeoutMs: 10_000, canTrade: false,
+});
+
+export const A06 = register({
+  id: 'A06-risk', name: 'Risk Management', role: 'Independent deterministic pre-trade gate and continuous portfolio monitor; can block, cannot trade',
+  kind: 'deterministic', tools: ['evaluate_risk', 'portfolio_state'], dataSources: ['paper ledger', 'live books', 'risk policy'],
+  intervalMs: 30_000, timeoutMs: 10_000, canTrade: false,
+  async run() {
+    const e = paper.equity();
+    const p = paper.policy;
+    const dd = paper.peakEquity > 0 ? 1 - e.equity / paper.peakEquity : 0;
+    const gross = e.equity > 0 ? e.exposure / e.equity : 0;
+    const warn: string[] = [];
+    if (dd > p.maxDrawdownPct * 0.75) warn.push(`drawdown ${(dd * 100).toFixed(2)}% nearing limit ${(p.maxDrawdownPct * 100).toFixed(1)}%`);
+    if (gross > p.maxGrossExposurePct * 0.9) warn.push(`gross exposure ${(gross * 100).toFixed(1)}% near limit`);
+    for (const w of warn) hub.pushIntel({ type: 'risk', severity: 'warn', title: w, assets: [], source: 'A06 risk monitor', kind: 'computed' });
+    return { summary: `equity ${e.equity.toFixed(2)}; gross ${(gross * 100).toFixed(1)}%; dd ${(dd * 100).toFixed(2)}%; ${paper.positions.size} open; kill=${paper.killed}${warn.length ? '; ' + warn.join('; ') : ''}` };
+  },
+});
+
+export const A07 = register({
+  id: 'A07-execution', name: 'Execution', role: 'Sole agent permitted to submit to the PAPER engine; manages stops, targets and time stops on live books',
+  kind: 'deterministic', tools: ['paper_submit', 'paper_exit', 'monitor_positions'], dataSources: ['Coinbase L2 book (live)'],
+  intervalMs: 60_000, timeoutMs: 15_000, canTrade: true,
+  async run() {
+    const lat = [...paper.latency].sort((a, b) => a - b);
+    paper.snapshotEquity();
+    return { summary: `${paper.positions.size} open paper position(s); fill latency p50 ${lat[Math.floor(lat.length / 2)] ?? '—'} ms; equity snapshot stored` };
+  },
+});
+
+let researchCursor = 0;
+const RESEARCH_ASSETS = ['BTC', 'ETH', 'SOL'];
+export const A08 = register({
+  id: 'A08-research', name: 'Research & Backtest', role: 'Walk-forward validation in a sandboxed worker; proposes (never applies) parameter changes; labels outcomes',
+  kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'label_outcomes'], dataSources: ['Coinbase 5m history (14d)'],
+  intervalMs: 10 * 60_000, timeoutMs: 6 * 60_000, canTrade: false,
+  async run() {
+    const labelled = await A08label();
+    const strategies = listStrategies().filter((s) => s.stage !== 'retired');
+    const pairs = RESEARCH_ASSETS.flatMap((a) => strategies.map((s) => ({ a, s })));
+    if (!pairs.length) return { summary: `labelled ${labelled}; no strategies` };
+    const { a, s } = pairs[researchCursor++ % pairs.length];
+    const def = strategyById.get(s.id)!;
+    const inst = primaryId(a);
+    const hist = await historyForResearch(inst, def.tf, 14);
+    if (hist.length < 1500) return { summary: `labelled ${labelled}; ${a} ${s.id}: only ${hist.length} bars, skipped` };
+    const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: s.id, folds: 4 });
+    const btId = saveBacktest(s.id, 'walk-forward grid', inst, def.tf, hist, 'walkforward', wf);
+    const oos = wf.oos;
+    let proposal: string | null = null;
+    const lastParams = wf.folds.at(-1)?.params;
+    const changed = lastParams && JSON.stringify(lastParams) !== JSON.stringify(s.params);
+    if (changed && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05) {
+      proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Requires human approval; past performance does not guarantee future results.' });
+    }
+    remember({ kind: 'computed', source: 'walk-forward', asset: a, agent: 'A08-research', content: `${s.id} on ${a} 5m/14d walk-forward: ${oos.trades} OOS trades, expectancy ${oos.expectancy?.toFixed(2)}, PF ${oos.profitFactor?.toFixed(2)}`, evidence: { backtestId: btId } });
+    return { summary: `labelled ${labelled}; ${s.id}/${a}: ${hist.length} bars, ${wf.combosTried} param sets, OOS ${oos.trades} trades, exp ${Number(oos.expectancy).toFixed(2)}${proposal ? `; proposal ${proposal} pending approval` : ''}`, outputs: { backtestId: btId, proposal } };
+  },
+});
+
+export const A09 = register({
+  id: 'A09-orchestrator', name: 'Orchestrator', role: 'Ranks strategy candidates with a transparent versioned score; routes qualifying candidates to risk + execution',
+  kind: 'hybrid', tools: ['score_candidate', 'route_to_execution', 'write_brief'], dataSources: ['agent outputs', 'news', 'features', 'regimes'],
+  intervalMs: 5 * 60_000, timeoutMs: 30_000, canTrade: false,
+  async run() {
+    const { A09brief } = await import('./intel-agents');
+    const text = await A09brief();
+    return { summary: `brief updated (${shared.brief?.source}): ${text.slice(0, 120)}` };
+  },
+});
+
+/** One closed bar → evaluate every paper-approved strategy for that timeframe → score → route. */
+const lastEvaluated = new Map<string, number>(); // `${asset}|${tf}` -> bar time already evaluated
+
+async function onBarClose(asset: string, tf: string) {
+  const barT = bars(asset, tf as any).at(-1)?.t;
+  if (barT === undefined || lastEvaluated.get(`${asset}|${tf}`) === barT) return; // each closed bar is evaluated once
+  lastEvaluated.set(`${asset}|${tf}`, barT);
+  const approved = listStrategies().filter((s) => paperApproved(s) && s.tf === tf && (A03.cfg.permittedStrategies?.includes(s.id) ?? true));
+  if (!approved.length || !A03.cfg.assets.includes(asset)) return;
+  const signals: { s: (typeof approved)[number]; sig: StrategySignal }[] = [];
+  await A03.job(`evaluate ${asset} ${tf} close`, async () => {
+    const window = bars(asset, tf as any).slice(-WINDOW);
+    for (const s of approved) {
+      const def = strategyById.get(s.id)!;
+      const sig = def.evaluate(window, { ...def.defaults, ...s.params });
+      if (sig) {
+        signals.push({ s, sig });
+        getDb().query('INSERT INTO signals (id, ts, agent, strategy, instrument, direction, score, horizon, evidence, invalidation, expires_at, status, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(uid('s'), now(), 'A03-quant', `${s.id}@${s.version}`, primaryId(asset), 'long', null, `${sig.maxBars}x${tf}`, j(sig.evidence), `stop ${sig.stop}`, now() + paper.policy.signalTtlMs, 'raw', sig.rationale);
+      }
+    }
+    return { summary: `${asset}: ${approved.length} strategies evaluated on ${window.length} closed bars; ${signals.length} signal(s)`, signals: signals.length };
+  });
+  for (const { s, sig } of signals) await A09.job(`score ${s.id} ${asset}`, () => route(asset, tf, s, sig));
+}
+
+async function route(asset: string, tf: string, s: ReturnType<typeof listStrategies>[number], sig: StrategySignal) {
+  const instrument = primaryId(asset);
+  const scored = scoreSignal(asset, s);
+  const regime = shared.regimes.get(asset)?.trend;
+  const expiresAt = sig.barTime + tfMs(tf as any) + paper.policy.signalTtlMs;
+  const base = { instrument, strategy: `${s.id}@${s.version}`, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION }, expiresAt, regime };
+  if (scored.reject || scored.score < SCORE_THRESHOLD) {
+    const reason = scored.reject ?? `score ${scored.score} < ${SCORE_THRESHOLD}`;
+    recordCandidate({ ...base, status: 'rejected', reasons: { reject: reason, parts: scored.parts } });
+    return { summary: `${asset} ${s.id} rejected: ${reason}` };
+  }
+  if (now() > expiresAt) {
+    recordCandidate({ ...base, status: 'expired', reasons: { parts: scored.parts } });
+    return { summary: `${asset} ${s.id} expired before routing` };
+  }
+  const book = hub.books.get(instrument);
+  const ref = book?.valid && book.asks[0] ? book.asks[0].p : sig.ref;
+  if (ref >= sig.target || ref <= sig.stop) {
+    recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts: scored.parts } });
+    return { summary: `${asset} ${s.id} rejected: price moved past levels` };
+  }
+  const candId = recordCandidate({ ...base, status: 'routed', reasons: { parts: scored.parts } });
+  const clientOrderId = 'ax-' + sha(`${s.id}|${instrument}|${sig.barTime}`).slice(0, 20);
+  const res = await A07.job(`paper entry ${asset} ${s.id}`, async () => {
+    const r = await paper.submitEntry({
+      intent: { clientOrderId, instrumentId: instrument, asset, side: 'buy', purpose: 'entry', refPrice: ref, stop: sig.stop, target: sig.target, strategyId: `${s.id}@${s.version}`, createdAt: now(), mode: 'paper' },
+      agent: 'A07-execution', confidence: scored.score / 100, rationale: sig.rationale, evidence: { parts: scored.parts, signal: sig.evidence },
+      invalidation: `price <= ${sig.stop.toPrecision(6)}`, timeStopAt: now() + sig.maxBars * tfMs(tf as any), strategyApproved: true,
+      correlations: shared.correlations[asset] ?? {}, candidateId: candId,
+    });
+    getDb().query('UPDATE candidates SET status=?, order_id=? WHERE id=?').run(r.decision.approved ? 'ordered' : 'risk_rejected', r.orderId || null, candId);
+    const failed = r.decision.checks.filter((c) => !c.pass).map((c) => c.name);
+    return { summary: r.decision.approved ? `order ${r.orderId} qty ${r.decision.qty.toPrecision(4)}` : `risk rejected: ${failed.join(', ')}` };
+  });
+  return { summary: `${asset} ${s.id} score ${scored.score} → ${res?.summary ?? 'execution agent paused'}` };
+}
+
+/** Wire event-driven behaviour. Called once at boot. */
+export function startTradingAgents() {
+  barBus.on('close', ({ asset, tf }) => { if (tf === '5m') void onBarClose(asset, tf).catch((e) => log('error', 'A09', (e as Error).message)); });
+  paperBus.on('risk', ({ decision, intent }) => {
+    void A06.job(`gate ${intent.clientOrderId}`, async () => ({
+      summary: `${intent.instrumentId} ${decision.approved ? 'APPROVED' : 'REJECTED'} (${decision.checks.filter((c) => c.pass).length}/${decision.checks.length} checks)${decision.approved ? '' : ': ' + decision.checks.filter((c) => !c.pass).map((c) => c.name).join(', ')}`,
+      outputs: { checks: decision.checks },
+    }));
+  });
+  let lastMonitor = 0;
+  hub.bus.on('book', () => { if (now() - lastMonitor > 250 && paper.positions.size) { lastMonitor = now(); paper.monitor(); } });
+  paperBus.on('position', (p) => {
+    if (p.status === 'closed') remember({ kind: 'decision', source: 'paper-engine', asset: p.asset, agent: 'A07-execution', content: `Closed ${p.strategy} ${p.asset} (${p.exit_reason})`, evidence: { positionId: p.id } });
+  });
+  void agentBus;
+}

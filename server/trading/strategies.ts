@@ -1,0 +1,108 @@
+// Deterministic, versioned strategy functions. A strategy sees ONLY closed bars up to the decision bar and
+// returns a hypothesis with explicit entry reference, stop (invalidation), target and time stop.
+// Long-only: paper trading simulates USD spot, which cannot be shorted.
+import type { Candle } from '../../shared/types';
+import { ema, rsi, atr, sma, bollinger } from '../../shared/indicators';
+import type { Timeframe } from '../../shared/timeframes';
+
+export interface StrategySignal {
+  direction: 'long';
+  ref: number;            // decision reference price (close of decision bar)
+  stop: number;
+  target: number;
+  maxBars: number;        // time stop in bars of the strategy timeframe
+  rationale: string;
+  evidence: { fact: string; value?: number }[];
+  barTime: number;        // decision bar open time
+}
+
+export interface StrategyDef {
+  id: string;
+  version: string;
+  name: string;
+  tf: Timeframe;
+  description: string;
+  regimes: string[];      // compatible trend regimes
+  defaults: Record<string, number>;
+  grid: Record<string, number[]>; // research parameter grid
+  minBars: number;
+  evaluate(bars: Candle[], p: Record<string, number>): StrategySignal | null;
+}
+
+const L = <T>(a: T[], k = 1) => a[a.length - k];
+
+export const STRATEGIES: StrategyDef[] = [
+  {
+    id: 'trend_pullback', version: '1.0.0', name: 'Trend pullback', tf: '5m',
+    description: 'In an uptrend (EMA fast > EMA slow, slow rising) buy a bar that tags the fast EMA and closes back above it with RSI in a neutral band.',
+    regimes: ['trending_up'],
+    defaults: { fast: 20, slow: 50, rsiLo: 40, rsiHi: 62, atrMult: 1.5, rr: 2, maxBars: 24 },
+    grid: { fast: [14, 20], slow: [50, 80], atrMult: [1.2, 1.5, 2], rr: [1.5, 2, 3] },
+    minBars: 120,
+    evaluate(b, p) {
+      if (b.length < Math.max(p.slow + 10, 60)) return null;
+      const c = b.map((x) => x.c);
+      const ef = ema(c, p.fast), es = ema(c, p.slow), r = rsi(c, 14), a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14);
+      const i = b.length - 1, x = b[i];
+      if (!(ef[i] > es[i] && es[i] > es[i - 6])) return null;
+      if (!(x.l <= ef[i] * 1.001 && x.c > ef[i] && x.c > x.o)) return null;
+      if (!(r[i] >= p.rsiLo && r[i] <= p.rsiHi)) return null;
+      const swing = Math.min(...b.slice(-5).map((y) => y.l));
+      const stop = Math.min(swing, x.c - p.atrMult * a[i]);
+      if (!(stop < x.c)) return null;
+      return {
+        direction: 'long', ref: x.c, stop, target: x.c + p.rr * (x.c - stop), maxBars: p.maxBars, barTime: x.t,
+        rationale: `Uptrend pullback: EMA${p.fast} ${ef[i].toFixed(4)} > EMA${p.slow} ${es[i].toFixed(4)}; bar tagged EMA${p.fast} and closed above; RSI ${r[i].toFixed(1)}.`,
+        evidence: [{ fact: `EMA${p.fast}`, value: ef[i] }, { fact: `EMA${p.slow}`, value: es[i] }, { fact: 'RSI14', value: r[i] }, { fact: 'ATR14', value: a[i] }],
+      };
+    },
+  },
+  {
+    id: 'breakout_volume', version: '1.0.0', name: 'Volume-confirmed breakout', tf: '5m',
+    description: 'Close above the prior N-bar high on volume > k x its average, closing in the top 30% of the bar range.',
+    regimes: ['trending_up', 'range'],
+    defaults: { lookback: 20, volMult: 2, atrMult: 1.5, rr: 2, maxBars: 18 },
+    grid: { lookback: [20, 36], volMult: [1.5, 2, 3], atrMult: [1.2, 1.5, 2], rr: [1.5, 2, 3] },
+    minBars: 60,
+    evaluate(b, p) {
+      if (b.length < p.lookback + 20) return null;
+      const c = b.map((x) => x.c), v = b.map((x) => x.v);
+      const a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14), vs = sma(v, 20);
+      const i = b.length - 1, x = b[i];
+      const priorHigh = Math.max(...b.slice(i - p.lookback, i).map((y) => y.h));
+      const range = x.h - x.l;
+      if (!(x.c > priorHigh && v[i] > p.volMult * vs[i - 1] && range > 0 && (x.c - x.l) / range >= 0.7)) return null;
+      const stop = x.c - p.atrMult * a[i];
+      return {
+        direction: 'long', ref: x.c, stop, target: x.c + p.rr * (x.c - stop), maxBars: p.maxBars, barTime: x.t,
+        rationale: `Close ${x.c} above ${p.lookback}-bar high ${priorHigh} on ${(v[i] / vs[i - 1]).toFixed(1)}x average volume.`,
+        evidence: [{ fact: 'prior high', value: priorHigh }, { fact: 'volume ratio', value: v[i] / vs[i - 1] }, { fact: 'ATR14', value: a[i] }],
+      };
+    },
+  },
+  {
+    id: 'mean_reversion_bb', version: '1.0.0', name: 'Range mean reversion', tf: '5m',
+    description: 'In a range regime, buy a close below the lower Bollinger band with deeply oversold RSI; target the middle band.',
+    regimes: ['range'],
+    defaults: { n: 20, k: 2.5, rsiMax: 25, atrMult: 1.2, maxBars: 12 },
+    grid: { k: [2, 2.5, 3], rsiMax: [20, 25, 30], atrMult: [1, 1.2, 1.5] },
+    minBars: 60,
+    evaluate(b, p) {
+      if (b.length < 40) return null;
+      const c = b.map((x) => x.c);
+      const bb = bollinger(c, p.n, p.k), r = rsi(c, 14), a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14);
+      const i = b.length - 1, x = b[i];
+      if (!(x.c < bb.lower[i] && r[i] < p.rsiMax)) return null;
+      const stop = x.c - p.atrMult * a[i];
+      const target = bb.mid[i];
+      if (!(target > x.c && stop < x.c)) return null;
+      return {
+        direction: 'long', ref: x.c, stop, target, maxBars: p.maxBars, barTime: x.t,
+        rationale: `Close ${x.c} below lower band ${bb.lower[i].toFixed(4)} (k=${p.k}); RSI ${r[i].toFixed(1)}; target mid band.`,
+        evidence: [{ fact: 'BB lower', value: bb.lower[i] }, { fact: 'BB mid', value: bb.mid[i] }, { fact: 'RSI14', value: r[i] }],
+      };
+    },
+  },
+];
+export const strategyById = new Map(STRATEGIES.map((s) => [s.id, s]));
+void L;

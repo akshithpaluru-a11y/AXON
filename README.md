@@ -1,0 +1,64 @@
+# AXON — crypto intelligence terminal (paper trading)
+
+AXON is a local, Bloomberg-style terminal for crypto markets: live multi-venue market data, charting from 1s to 1M,
+order flow, liquidity, derivatives, news, a network of agents that analyse the market, and a **paper** trading
+engine behind an independent deterministic risk gate. It runs entirely on your machine.
+
+**It does not trade real money.** Live trading is not implemented in this build. No exchange credentials are used.
+
+## Quick start
+
+Requires [Bun](https://bun.sh) ≥ 1.3 and Node ≥ 20 (for Vite).
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+Then open http://127.0.0.1:7340. The loading screen shows real readiness checks (database, each feed, bars,
+agents); enter the terminal once they pass or continue in degraded mode.
+
+For development with hot reload (server on :7340, Vite on :5173):
+
+```bash
+npm run dev
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `npm start` | Build the UI and serve UI + API on 127.0.0.1:7340 |
+| `npm run dev` | Server + Vite dev server with proxy |
+| `npm test` | 66 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, backtester, news/memory, API security |
+| `npm run typecheck` | Strict TypeScript over server, shared, web, tests |
+| `python3 -I tests/reference/indicators_ref.py` | Regenerate the indicator reference fixture |
+
+## Configuration (environment)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AXON_PORT` | 7340 | HTTP/WebSocket port (always bound to 127.0.0.1) |
+| `AXON_DB` | `data/axon.db` | SQLite database path |
+| `AXON_SERVE_WEB` | unset | `1` serves `web/dist` from the API server |
+| `AXON_TAKER_FEE` | 0.0025 | Paper taker-fee assumption (25 bps) |
+| `ANTHROPIC_API_KEY` | unset | Optional. Enables LLM-written briefs; without it briefs are deterministic |
+| `AXON_LLM_MODEL` | `claude-haiku-5-5` | Model for briefs when the key is set |
+| `AXON_DEBUG` | unset | Verbose logging |
+
+## Keyboard
+
+`⌘K` / `Ctrl+K` command palette · `/` command line (e.g. `FLOW ETH`, `BTC`) · `Alt+[` `Alt+]` `Alt+\` toggle
+watchlist / intelligence / execution panels · `Alt+1…9` first nine pages.
+
+## Documentation
+
+- [Implementation plan and architecture](docs/AXON_IMPLEMENTATION_PLAN.md)
+- [Data catalog](docs/AXON_DATA_CATALOG.md): every source, what it feeds, freshness rules, what is blocked
+- [Risk policy](docs/AXON_RISK_POLICY.md): the gate's checks, limits and the kill switch
+- [Acceptance matrix](docs/AXON_ACCEPTANCE_MATRIX.md): each requirement with status and evidence
+- [Runbook](docs/RUNBOOK.md): operating, recovering, resetting
+- [Engineering report](docs/ENGINEERING_REPORT.md): implemented, verified, blocked

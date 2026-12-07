@@ -1,0 +1,87 @@
+// Research orchestration: runs backtests / walk-forward in an isolated Worker (no network, no credentials),
+// persists results, and manages the strategy registry + human-approved parameter proposals.
+import type { Candle } from '../../shared/types';
+import { getDb, audit, j, pj } from '../core/db';
+import { now, sha, uid } from '../core/util';
+import { STRATEGIES, strategyById } from './strategies';
+import { DEFAULT_BT, type BtConfig } from './backtest';
+
+export interface ResearchJob { kind: 'backtest' | 'walkforward'; bars: Candle[]; strategyId: string; params?: Record<string, number>; folds?: number; cfg?: Partial<BtConfig> }
+
+let running = 0;
+export const researchStats = { runs: 0, failures: 0, lastMs: 0, maxConcurrent: 2 };
+
+export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<any> {
+  if (running >= researchStats.maxConcurrent) return Promise.reject(new Error('research sandbox busy (max 2 concurrent jobs)'));
+  running++;
+  const w = new Worker(new URL('./research-worker.ts', import.meta.url).href);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { w.terminate(); researchStats.failures++; reject(new Error(`research job timed out after ${timeoutMs}ms`)); }, timeoutMs);
+    w.onmessage = (e: MessageEvent) => {
+      clearTimeout(timer); w.terminate();
+      if (e.data.ok) { researchStats.runs++; researchStats.lastMs = e.data.ms; resolve(e.data.result); }
+      else { researchStats.failures++; reject(new Error(e.data.error)); }
+    };
+    w.onerror = (e) => { clearTimeout(timer); w.terminate(); researchStats.failures++; reject(new Error(e.message)); };
+    w.postMessage(job);
+  }).finally(() => { running--; });
+}
+
+export function saveBacktest(strategyId: string, params: unknown, instrument: string, tf: string, bars: Candle[], kind: string, result: unknown, cfg: BtConfig = DEFAULT_BT) {
+  const id = uid('bt');
+  getDb().query('INSERT INTO backtests (id, ts, strategy_id, params, instrument, tf, from_ts, to_ts, kind, result, config_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, now(), strategyId, j(params), instrument, tf, bars[0]?.t ?? null, bars.at(-1)?.t ?? null, kind, j(result), sha(j({ cfg, params, strategyId, n: bars.length })).slice(0, 16));
+  return id;
+}
+
+/** Seed the strategy registry. Default config approves the built-in strategies for PAPER only. */
+export function seedStrategies() {
+  const db = getDb();
+  const ins = db.query(`INSERT OR IGNORE INTO strategies (id, version, name, description, params, stage, approved_modes, approved_by, approved_at, regimes, tf, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  for (const s of STRATEGIES) ins.run(s.id, s.version, s.name, s.description, j(s.defaults), 'paper', j(['paper']), 'default-config', now(), j(s.regimes), s.tf, now());
+}
+
+export interface StrategyRow { id: string; version: string; name: string; description: string; params: Record<string, number>; stage: string; approved_modes: string[]; approved_by: string; approved_at: number; regimes: string[]; tf: string }
+
+export function listStrategies(): StrategyRow[] {
+  return (getDb().query('SELECT * FROM strategies ORDER BY id').all() as any[]).map((r) => ({ ...r, params: pj(r.params), approved_modes: pj(r.approved_modes) ?? [], regimes: pj(r.regimes) ?? [] }));
+}
+export const paperApproved = (s: StrategyRow) => s.stage !== 'retired' && s.approved_modes.includes('paper') && strategyById.has(s.id);
+
+export function setStrategyStage(id: string, stage: 'paper' | 'research' | 'retired', actor: string) {
+  const modes = stage === 'paper' ? ['paper'] : [];
+  const r = getDb().query('UPDATE strategies SET stage=?, approved_modes=?, approved_by=?, approved_at=?, updated_at=? WHERE id=?').run(stage, j(modes), actor, now(), now(), id);
+  if (!r.changes) throw new Error('unknown strategy');
+  audit(actor, 'strategy_stage', { id, stage });
+}
+
+export function createProposal(agent: string, strategyId: string, kind: string, params: unknown, evidence: unknown) {
+  const db = getDb();
+  const dup = db.query(`SELECT id FROM proposals WHERE strategy_id=? AND status='pending' AND params=?`).get(strategyId, j(params));
+  if (dup) return null;
+  const id = uid('pr');
+  db.query('INSERT INTO proposals (id, ts, agent, strategy_id, kind, params, evidence, status) VALUES (?,?,?,?,?,?,?,?)').run(id, now(), agent, strategyId, kind, j(params), j(evidence), 'pending');
+  return id;
+}
+
+export function listProposals(limit = 50) {
+  return (getDb().query('SELECT * FROM proposals ORDER BY ts DESC LIMIT ?').all(limit) as any[]).map((r) => ({ ...r, params: pj(r.params), evidence: pj(r.evidence) }));
+}
+
+/** Human decision on a proposal. Approval updates strategy params and bumps the patch version. */
+export function decideProposal(id: string, approve: boolean, actor: string, note = '') {
+  const db = getDb();
+  const p = db.query('SELECT * FROM proposals WHERE id=?').get(id) as any;
+  if (!p) throw new Error('unknown proposal');
+  if (p.status !== 'pending') throw new Error(`proposal already ${p.status}`);
+  db.transaction(() => {
+    db.query('UPDATE proposals SET status=?, decided_at=?, decided_by=?, note=? WHERE id=?').run(approve ? 'approved' : 'rejected', now(), actor, note, id);
+    if (approve) {
+      const s = db.query('SELECT version FROM strategies WHERE id=?').get(p.strategy_id) as { version: string };
+      const [a, b, c] = s.version.split('.').map(Number);
+      db.query('UPDATE strategies SET params=?, version=?, updated_at=? WHERE id=?').run(p.params, `${a}.${b}.${c + 1}`, now(), p.strategy_id);
+    }
+  })();
+  audit(actor, approve ? 'proposal_approved' : 'proposal_rejected', { id, strategy: p.strategy_id, note });
+}
