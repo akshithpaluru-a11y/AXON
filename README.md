@@ -33,8 +33,9 @@ npm run dev
 |---|---|
 | `npm start` | Build the UI and serve UI + API on 127.0.0.1:7340 |
 | `npm run dev` | Server + Vite dev server with proxy |
-| `npm test` | 88 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, full trade lifecycle, limit orders (queue model, trade-through, expiry, resting take-profit), backtester, news/memory, API security |
+| `npm test` | 94 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, full trade lifecycle, limit orders (queue model, trade-through, expiry, resting take-profit), backtester (market and limit entries), news/memory, API security |
 | `bun run scripts/prove-paper-trade.ts` | One complete paper trade on the live Coinbase BTC-USD book (gate → fill → time-stop exit → ledger check) in an isolated database under `data/proof/`. Add `--limit` for a resting post-only entry filled only by real trades |
+| `bun run scripts/compare-entry-styles.ts [days]` | Walk-forward every strategy on real Coinbase 5m history with market entries and with limit entries, side by side (isolated candle cache under `data/proof/`; slow, several minutes per asset) |
 | `npm run typecheck` | Strict TypeScript over server, shared, web, tests |
 | `python3 -I tests/reference/indicators_ref.py` | Regenerate the indicator reference fixture |
 
@@ -45,9 +46,9 @@ npm run dev
 | `AXON_PORT` | 7340 | HTTP/WebSocket port (always bound to 127.0.0.1) |
 | `AXON_DB` | `data/axon.db` | SQLite database path |
 | `AXON_SERVE_WEB` | unset | `1` serves `web/dist` from the API server |
-| `AXON_ORDER_STYLE` | `limit` | Paper entries: `limit` (post-only at the bid, resting take-profit) or `market` |
-| `AXON_MAKER_FEE` | 0.0015 | Paper maker-fee assumption (15 bps) for resting limit fills |
-| `AXON_TAKER_FEE` | 0.0025 | Paper taker-fee assumption (25 bps) for market fills |
+| `AXON_ORDER_STYLE` | `limit` | Paper entries: `limit` (post-only at the bid, resting take-profit) or `market`. Backtests and A08 walk-forwards use the same style by default |
+| `AXON_MAKER_FEE` | 0.0015 | Maker-fee assumption (15 bps) for resting limit fills, paper and backtests |
+| `AXON_TAKER_FEE` | 0.0025 | Taker-fee assumption (25 bps) for market fills, paper and backtests |
 | `ANTHROPIC_API_KEY` | unset | Optional. Enables LLM-written briefs; without it briefs are deterministic |
 | `AXON_LLM_MODEL` | `claude-haiku-5-5` | Model for briefs when the key is set |
 | `AXON_DEBUG` | unset | Verbose logging |

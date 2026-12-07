@@ -1,7 +1,7 @@
 # AXON engineering report
 
 Build date: 2026-12-07. Scope: the AXON master prompt, the visual reference book and `Axon.Main`.
-Codebase: ~8,500 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 88 tests.
+Codebase: ~8,700 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 94 tests.
 
 ## Summary
 
@@ -34,6 +34,15 @@ cancelled and the position sold at market at $47,175.97 (fee $37.46). The ledger
 price move and $59.96 of fees, against $74.99 of fees for the same size with two taker legs. The fill also shows
 the usual cost of resting bids: they fill when price is falling through them (MAE −16 bps within the minute).
 
+The backtester now models limit entries too (rules in the [risk policy](AXON_RISK_POLICY.md)), and A08 researches
+with the configured style. `scripts/compare-entry-styles.ts` re-ran the 4-fold walk-forward for all three strategies
+on BTC, ETH and SOL (14 days of Coinbase 5m bars, parameters re-chosen per fold under each style). Limit entries cut
+fees from about $74 to $55 per trade and shrank the out-of-sample loss in all 9 cases, by 6% to 63%
+(for example ETH trend_pullback: −$4,760 → −$2,529 over 69–71 trades). Fill rates were 86–100%. **Every combination
+still lost money out of sample** (profit factor 0.08–0.47), so the strategy set remains unfit to trade and A08 still
+proposes nothing. Two cases (ETH trend_pullback and breakout_volume) were slightly positive before fees, which is
+where research should look next.
+
 ## Implemented and verified
 
 | Area | Verification |
@@ -46,7 +55,7 @@ the usual cost of resting bids: they fill when price is falling through them (MA
 | Paper ledger | Idempotent client order ids, persisted rejection reasons, restart recovery cancels in-flight orders, policy changes need a reason |
 | Full trade lifecycle | 9 tests on a fixture book: entry fill, target, stop, time stop, exit retry after a stale book, partial entry and partial exit, kill switch + flatten, restart with open positions, ledger reconciliation. Plus the live proof run above |
 | Limit orders | 13 tests: post-only rejection, queue position (pre-activation, buy-side and unknown-side prints ignored), overflow fill, trade-through, book cross, resting take-profit (a touch is not a fill), stop cancelling the take-profit, expiry with and without a partial fill, reserved exposure, kill switch, restart re-placing take-profits, fee-complete ledger. Mutation checks: crediting the queue, removing trade-through fills, or letting unknown-side prints fill each fail the suite. Plus the live `--limit` run above |
-| Backtester | Next-bar-open entries, stop-first ordering, gap fills, two-leg fees, no lookahead; mutation check confirmed |
+| Backtester | Next-bar-open entries, stop-first ordering, gap fills, two-leg fees, no lookahead; mutation check confirmed. Limit entries: 6 tests (touch is not a fill, trade-through fills at the limit, expiry, no target credit on the fill bar, maker take-profit on trade-through only, gap fills); 6 mutations each fail the suite |
 | News and memory | Sanitization, injected instructions inert, link filtering, ambiguous tickers; point-in-time memory excludes future outcomes |
 | API security | Loopback bind, client header and local-origin checks, rate limit, NaN-safe JSON |
 | Boot sequence | 18 real readiness checks; latest boot: 15 ok, LLM warn (no key), on-chain and live blocked as expected |
@@ -97,8 +106,9 @@ the usual cost of resting bids: they fill when price is falling through them (MA
   0.40% when a stop or time stop exits at market (market style: 0.50%). Both rates are assumptions to set to the real
   venue tier. The fill model cannot see cancellations ahead in the queue, so it fills later than reality,
   and it does not model the price impact of our own resting order.
-- The backtester still models market entries at the next bar's open. It does not model missed limit fills or the
-  adverse selection of resting bids, so walk-forward results do not yet reflect the limit path.
+- The backtester's limit model works from 5m bars, not prints: a fill anywhere in the next bar counts although the
+  live order expires after 2 minutes, which is why fill rates come out at 86–100%. That makes it somewhat
+  optimistic on fills; it is conservative elsewhere (trade-through only, no target credit on the fill bar).
 - The current strategy set shows negative out-of-sample expectancy on recent history, so expect few or no
   paper trades until research finds something that survives walk-forward.
 - Verified in headless Chromium at 1600×900 only; no other browsers or screen sizes were tested.

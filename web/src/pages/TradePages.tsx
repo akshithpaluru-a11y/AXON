@@ -144,7 +144,7 @@ export function LabPage() {
   const strategies = usePoll<any>('/strategies', 30_000).data;
   const bts = usePoll<any>('/research/backtests?limit=60', 15_000).data;
   const props = usePoll<any>('/research/proposals', 15_000);
-  const [form, setForm] = useState({ strategyId: 'trend_pullback', asset: 'BTC', days: 14, kind: 'backtest' });
+  const [form, setForm] = useState({ strategyId: 'trend_pullback', asset: 'BTC', days: 14, kind: 'backtest', orderStyle: 'limit' });
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -152,7 +152,7 @@ export function LabPage() {
   const bt = usePoll<any>(openBt ? `/research/backtests/${openBt}` : null, 0, [openBt]).data;
   const run = async () => {
     setRunning(true); setErr(null); setResult(null);
-    try { setResult(await post(`/research/${form.kind}`, { strategyId: form.strategyId, asset: form.asset, days: form.days })); } catch (e) { setErr((e as Error).message); } finally { setRunning(false); }
+    try { setResult(await post(`/research/${form.kind}`, { strategyId: form.strategyId, asset: form.asset, days: form.days, orderStyle: form.orderStyle })); } catch (e) { setErr((e as Error).message); } finally { setRunning(false); }
   };
   const shown = result ?? (bt ? { result: bt.result, bars: null, instrument: bt.instrument, kind: bt.kind } : null);
   return (
@@ -163,10 +163,11 @@ export function LabPage() {
           <select value={form.asset} onChange={(e) => setForm({ ...form, asset: e.target.value })}>{['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC'].map((a) => <option key={a}>{a}</option>)}</select>
           <select value={form.days} onChange={(e) => setForm({ ...form, days: Number(e.target.value) })}>{[7, 14, 30].map((d) => <option key={d} value={d}>{d}d 5m</option>)}</select>
           <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}><option value="backtest">backtest (current params)</option><option value="walkforward">walk-forward (grid, 4 folds)</option></select>
+          <select value={form.orderStyle} onChange={(e) => setForm({ ...form, orderStyle: e.target.value })} title="Entry style to simulate"><option value="limit">limit entry</option><option value="market">market entry</option></select>
           <button className="on" disabled={running} onClick={run}>{running ? 'running…' : 'run'}</button>
         </div>
         {err && <div className="dn" style={{ marginTop: 6 }}>{err}</div>}
-        <div className="note">Fills at next bar open + 3 bp slippage; 0.25% taker fee each side; stop assumed first when stop and target share a bar; position sizing mirrors the live risk rule. Historical results do not guarantee future performance.</div>
+        <div className="note">Market entry: next bar open + 3 bp slippage, taker fee. Limit entry: rests at the signal close for one bar and fills only if price trades below it (a touch is not a fill), maker fee; unfilled orders count as missed. Take-profit fills as maker only on a trade-through; stops and time stops pay taker + slippage. Stop assumed first when stop and target share a bar; sizing mirrors the live risk rule. Historical results do not guarantee future performance.</div>
         <div className="dim2" style={{ marginTop: 6 }}>Strategies</div>
         <table className="t" style={{ fontSize: 10.5 }}><tbody>{strategies?.items.map((s: any) => <tr key={s.id}><td className="amb">{s.id}@{s.version}</td><td>{s.stage}</td><td className="dim">{s.approved_modes.join(',') || 'not approved'}</td><td className="dim ell" style={{ maxWidth: 160 }} title={JSON.stringify(s.params)}>{JSON.stringify(s.params)}</td></tr>)}</tbody></table>
       </Card>
@@ -189,6 +190,10 @@ export function LabPage() {
   );
 }
 
+// Older saved runs predate the entry-style field; they were all market entries.
+const styleNote = (c: any) => !c ? 'market entries (run predates entry styles)' : c.orderStyle === 'limit'
+  ? `limit entries · maker ${pct(c.makerFee, 2, false)} / taker ${pct(c.takerFee, 2, false)}` : `market entries · taker ${pct(c.takerFee, 2, false)}`;
+
 function BacktestView({ r }: { r: any }) {
   const series = useMemo(() => r?.equity ? [{ name: 'equity', type: 'area' as const, data: r.equity.map((x: any) => ({ t: x.t, v: x.e })) }] : [], [r]);
   if (!r?.metrics) return <div className="empty">No metrics.</div>;
@@ -196,10 +201,10 @@ function BacktestView({ r }: { r: any }) {
   return (
     <div className="col" style={{ height: '100%' }}>
       <div className="row wrap" style={{ alignItems: 'stretch' }}>
-        {[['Net', pct(m.netReturn)], ['Buy & hold', pct(r.baseline?.buyHold)], ['Trades', m.trades], ['Win', pct(m.winRate, 0, false)], ['PF', num(m.profitFactor, 2)], ['Expectancy', usd(m.expectancy)], ['Max DD', pct(m.maxDrawdown, 2, false)], ['Sharpe', num(m.sharpe, 2)], ['Fees', usd(m.fees)], ['Exposure', pct(m.exposure, 0, false)]].map(([k, v]) => <div key={k as string} className="stat"><span className="k">{k}</span><span className="v" style={{ fontSize: 13 }}>{v as any}</span></div>)}
+        {[['Net', pct(m.netReturn)], ['Buy & hold', pct(r.baseline?.buyHold)], ['Trades', m.trades], ['Win', pct(m.winRate, 0, false)], ['PF', num(m.profitFactor, 2)], ['Expectancy', usd(m.expectancy)], ['Max DD', pct(m.maxDrawdown, 2, false)], ['Sharpe', num(m.sharpe, 2)], ['Fees', usd(m.fees)], ['Exposure', pct(m.exposure, 0, false)], ...(r.config?.orderStyle === 'limit' ? [['Fill rate', `${pct(m.fillRate, 0, false)} (${m.missedEntries} missed)`]] : [])].map(([k, v]) => <div key={k as string} className="stat"><span className="k">{k}</span><span className="v" style={{ fontSize: 13 }}>{v as any}</span></div>)}
       </div>
       <div className="grow" style={{ minHeight: 140 }}>{series.length > 0 && <MiniChart series={series} />}</div>
-      <div className="note">{r.bars} bars · {dUtc(r.from)} → {dUtc(r.to)}. Sharpe annualized from daily equity (365d); short samples make it unreliable.</div>
+      <div className="note">{r.bars} bars · {dUtc(r.from)} → {dUtc(r.to)} · {styleNote(r.config)}. Sharpe annualized from daily equity (365d); short samples make it unreliable.</div>
     </div>
   );
 }
@@ -213,13 +218,14 @@ function WalkForward({ r }: { r: any }) {
         <div className="stat"><span className="k">OOS PF</span><span className="v">{num(r.oos.profitFactor, 2)}</span></div>
         <div className="stat"><span className="k">OOS expectancy</span><span className={`v ${cls(r.oos.expectancy)}`}>{usd(r.oos.expectancy)}</span></div>
         <div className="stat"><span className="k">Bootstrap P5/P50/P95</span><span className="v" style={{ fontSize: 12 }}>{r.oos.bootstrap ? `${pct(r.oos.bootstrap.p05)} / ${pct(r.oos.bootstrap.p50)} / ${pct(r.oos.bootstrap.p95)}` : 'n<5'}</span></div>
+        {r.config?.orderStyle === 'limit' && <div className="stat"><span className="k">OOS fill rate</span><span className="v">{pct(r.oos.fillRate, 0, false)} <span className="dim" style={{ fontSize: 10 }}>({r.oos.missedEntries} missed)</span></span></div>}
         <div className="stat"><span className="k">Param sets tried</span><span className="v">{r.combosTried}</span></div>
       </div>
       <table className="t" style={{ marginTop: 8 }}>
         <thead><tr><th>Fold</th><th>Train to</th><th>Test</th><th>Chosen params</th><th className="r">IS exp.</th><th className="r">IS trades</th><th className="r">OOS exp.</th><th className="r">OOS trades</th><th className="r">OOS net</th><th className="r">B&amp;H</th></tr></thead>
         <tbody>{r.folds.map((f: any) => <tr key={f.fold}><td>{f.fold}</td><td>{dUtc(f.trainTo)}</td><td>{dUtc(f.testFrom)} → {dUtc(f.testTo)}</td><td className="dim ell" style={{ maxWidth: 220 }} title={JSON.stringify(f.params)}>{JSON.stringify(f.params)}</td><td className={`r ${cls(f.inSample.expectancy)}`}>{usd(f.inSample.expectancy)}</td><td className="r">{f.inSample.trades}</td><td className={`r ${cls(f.outOfSample.expectancy)}`}>{usd(f.outOfSample.expectancy)}</td><td className="r">{f.outOfSample.trades}</td><td className={`r ${cls(f.outOfSample.netReturn)}`}>{pct(f.outOfSample.netReturn)}</td><td className={`r ${cls(f.oosBuyHold)}`}>{pct(f.oosBuyHold)}</td></tr>)}</tbody>
       </table>
-      <div className="note">{r.note} When in-sample is strong but out-of-sample is weak, the parameters are likely overfit.</div>
+      <div className="note">{styleNote(r.config)}. {r.note} When in-sample is strong but out-of-sample is weak, the parameters are likely overfit.</div>
     </div>
   );
 }

@@ -21,16 +21,15 @@ import { Bus, log, now, uid, round } from '../core/util';
 import { instrumentById, primaryId } from '../core/registry';
 import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
+import { EXEC } from './exec-config';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
 
 export const PAPER_CONFIG = {
   startingCash: 100_000,
-  // ASSUMPTIONS: set both to your venue tier. 0.15% maker / 0.25% taker is roughly a mid-volume Coinbase Advanced
-  // tier; base retail tiers are considerably higher.
-  takerFee: Number(process.env.AXON_TAKER_FEE ?? 0.0025),
-  makerFee: Number(process.env.AXON_MAKER_FEE ?? 0.0015),
+  takerFee: EXEC.takerFee, // see exec-config.ts: both fees are assumptions to set to your venue tier
+  makerFee: EXEC.makerFee,
   latencyMs: 250,
-  orderStyle: (process.env.AXON_ORDER_STYLE === 'market' ? 'market' : 'limit') as 'market' | 'limit',
+  orderStyle: EXEC.orderStyle,
 };
 
 export type OrderStatus = 'new' | 'rejected' | 'approved' | 'submitted' | 'working' | 'filled' | 'partially_filled' | 'cancelled';

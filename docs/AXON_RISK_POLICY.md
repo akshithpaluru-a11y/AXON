@@ -91,6 +91,20 @@ non-terminal order (including resting limits) is cancelled with `restart_recover
 then get a fresh resting take-profit. The kill switch cancels resting entries but keeps take-profits, since those only
 reduce exposure. A resting entry counts as holding its instrument and reserves its notional in the exposure checks.
 
+### Backtests use the same style
+
+The backtester (LAB and A08 walk-forwards) simulates the configured style by default, with the same fees; LAB can
+run either. Bar data has no queue or prints, so the limit model there is cruder and leans conservative:
+
+- the buy rests at the signal bar's close for one bar (the live entry lives 120 s, less than one 5m bar) and fills
+  only if that bar trades strictly below it, at the limit price. A touch is not a fill. Unfilled signals are counted
+  as missed entries and reported as a fill rate;
+- on the fill bar the stop is checked but the target is not, because the bar's high may have come before the fill;
+- the take-profit fills as maker only on a trade-through, at the target price; stops and time stops pay taker fee
+  plus slippage, and a stop wins when stop and target share a bar.
+
+One way it is optimistic: a fill anywhere in the next 5 minutes counts, although the live order is cancelled after 2.
+
 ## Live trading
 
 Not implemented. There is no code path that sends an order to an exchange and no place to enter exchange keys.

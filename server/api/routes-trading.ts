@@ -3,6 +3,7 @@ import { get, post, body, q, qn, need, ApiError } from './http';
 import { agents } from '../agents/runtime';
 import { paper, PAPER_CONFIG } from '../trading/paper';
 import { DEFAULT_POLICY } from '../trading/risk';
+import { DEFAULT_BT, type BtConfig } from '../trading/backtest';
 import { listStrategies, setStrategyStage, listProposals, decideProposal, runResearch, saveBacktest, researchStats } from '../trading/research';
 import { strategyById, STRATEGIES } from '../trading/strategies';
 import { SCORING_RULES, SCORING_VERSION, SCORE_THRESHOLD } from '../agents/trading-agents';
@@ -23,7 +24,8 @@ get('/system', () => ({
   asOf: now(), mode: paper.mode, uptimeMs: now() - boot.startedAt,
   live: { available: false, reason: 'Live trading is not implemented in this build. No code path places real orders and no exchange credentials are accepted.' },
   llm: llmStatus(), llmUsage, http: httpStats, krakenBook: krakenStats, bars: barStats, research: researchStats,
-  paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, takerFeeNote: 'assumption; override with AXON_TAKER_FEE', latencyMs: PAPER_CONFIG.latencyMs, fillModel: 'market orders walk the live Coinbase L2 book after simulated latency' },
+  paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, makerFee: PAPER_CONFIG.makerFee, feeNote: 'assumptions; override with AXON_TAKER_FEE / AXON_MAKER_FEE', latencyMs: PAPER_CONFIG.latencyMs, orderStyle: PAPER_CONFIG.orderStyle,
+    fillModel: PAPER_CONFIG.orderStyle === 'limit' ? 'post-only limit entries rest at the live best bid and fill only from real trades (queue model); stops and time stops walk the live L2 book' : 'market orders walk the live Coinbase L2 book after simulated latency' },
 }));
 get('/logs', (_r, _p, url) => ({ lines: recentLogs(qn(url, 'n', 300, 1, 2000)) }));
 get('/audit', (_r, _p, url) => ({ items: (getDb().query('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 1000)) as any[]).map((r) => ({ ...r, detail: pj(r.detail) })) }));
@@ -135,22 +137,25 @@ async function researchInputs(b: any) {
   const inst = primaryId(asset);
   const bars = await historyForResearch(inst, s.tf, days);
   if (bars.length < s.minBars + 50) throw new ApiError(409, `insufficient history: ${bars.length} bars`);
-  return { s, inst, bars, days };
+  // Only the entry style is caller-selectable; every other cost assumption stays the server's.
+  if (b.orderStyle !== undefined && b.orderStyle !== 'market' && b.orderStyle !== 'limit') throw new ApiError(400, 'orderStyle must be market or limit');
+  const cfg: BtConfig = { ...DEFAULT_BT, ...(b.orderStyle ? { orderStyle: b.orderStyle } : {}) };
+  return { s, inst, bars, days, cfg };
 }
 post('/research/backtest', async (req) => {
   const b = await body(req);
-  const { s, inst, bars } = await researchInputs(b);
+  const { s, inst, bars, cfg } = await researchInputs(b);
   const params = { ...s.defaults, ...(b.params ?? {}) };
   for (const [k, v] of Object.entries(params)) if (typeof v !== 'number' || !Number.isFinite(v)) throw new ApiError(400, `bad param ${k}`);
-  const result = await runResearch({ kind: 'backtest', bars, strategyId: s.id, params, cfg: b.cfg });
-  const id = saveBacktest(s.id, params, inst, s.tf, bars, 'backtest', result);
-  return { id, instrument: inst, tf: s.tf, bars: bars.length, result, disclaimer: 'Historical simulation with fees, slippage and next-bar fills. Not a guarantee of future performance.' };
+  const result = await runResearch({ kind: 'backtest', bars, strategyId: s.id, params, cfg });
+  const id = saveBacktest(s.id, params, inst, s.tf, bars, 'backtest', result, cfg);
+  return { id, instrument: inst, tf: s.tf, bars: bars.length, result, disclaimer: `Historical simulation with fees, slippage and ${cfg.orderStyle === 'limit' ? 'trade-through limit fills' : 'next-bar fills'}. Not a guarantee of future performance.` };
 });
 post('/research/walkforward', async (req) => {
   const b = await body(req);
-  const { s, inst, bars } = await researchInputs(b);
-  const result = await runResearch({ kind: 'walkforward', bars, strategyId: s.id, folds: Math.max(2, Math.min(8, Number(b.folds ?? 4))) });
-  const id = saveBacktest(s.id, 'walk-forward grid', inst, s.tf, bars, 'walkforward', result);
+  const { s, inst, bars, cfg } = await researchInputs(b);
+  const result = await runResearch({ kind: 'walkforward', bars, strategyId: s.id, folds: Math.max(2, Math.min(8, Number(b.folds ?? 4))), cfg });
+  const id = saveBacktest(s.id, 'walk-forward grid', inst, s.tf, bars, 'walkforward', result, cfg);
   return { id, instrument: inst, tf: s.tf, bars: bars.length, result };
 });
 get('/research/proposals', () => ({ items: listProposals() }));

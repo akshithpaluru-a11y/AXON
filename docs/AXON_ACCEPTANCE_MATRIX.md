@@ -21,7 +21,7 @@ Status key: **Verified**: exercised by a test or observed working against live d
 | 13 | News: dedupe, tagging, untrusted handling | Verified | `tests/news-memory.test.ts`: sanitization, injected instructions inert, link scheme filter, ambiguous-ticker rules |
 | 14 | Agents 01–09 (+A10) with real status | Verified | AGENT page reads the runtime; jobs persisted with duration and errors; A05 shown `BLOCKED` with reason |
 | 15 | Persistent memory, point-in-time | Verified | Memory test: outcomes with `availableAt` after the query time are excluded |
-| 16 | Backtests with walk-forward | Verified | `tests/backtest.test.ts` (next-bar entry, stop-first, gap fills, fees, no lookahead); A08 ran walk-forward on live history (BTC trend_pullback: 69 OOS trades, negative expectancy, no proposal created) |
+| 16 | Backtests with walk-forward | Verified | `tests/backtest.test.ts` (next-bar entry, stop-first, gap fills, fees, no lookahead; limit entries: touch ≠ fill, trade-through at the limit, expiry, no target on the fill bar, maker take-profit, gap fills; 6 mutations caught); A08 ran walk-forward on live history (BTC trend_pullback: 69 OOS trades, negative expectancy, no proposal created) |
 | 17 | Proposals need human approval | Implemented | Proposals only when OOS trades ≥ 20, expectancy > 0, PF > 1.1, bootstrap p05 > −5%; approve/reject in LAB |
 | 18 | Paper trading by default | Verified | Only executor is the paper engine; `paper.mode === 'paper'` test |
 | 19 | Live trading disabled | Verified | No exchange order code path; `/api/system` reports unavailable; gate rejects any mode ≠ paper |
