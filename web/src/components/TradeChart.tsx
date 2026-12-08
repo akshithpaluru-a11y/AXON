@@ -10,7 +10,7 @@ import { socket } from '../lib/ws';
 import { px, pct, sym } from '../lib/fmt';
 
 const TF_SEC: Record<string, number> = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400 };
-const UP = '#13e08a', DN = '#ff3d55', SHORT_C = '#e040fb';
+const UP = '#19d68e', DN = '#ff4d61', SHORT_C = '#e040fb';
 export interface TradeMark { id: string; side?: 'long' | 'short'; opened: number; closed?: number | null; entry: number; exit?: number | null; ret?: number | null; open?: boolean; stop?: number; target?: number; qty?: number }
 
 export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; trades: TradeMark[]; focus?: string | null }) {
@@ -29,7 +29,7 @@ export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; 
   useEffect(() => {
     const c = createChart(box.current!, {
       autoSize: true,
-      layout: { background: { color: '#000' }, textColor: '#8f9cab', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10 },
+      layout: { background: { color: '#020304' }, textColor: '#8e9aa9', attributionLogo: false, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10 },
       grid: { vertLines: { color: '#0b0b0b' }, horzLines: { color: '#101010' } },
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' }, horzLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' } },
       rightPriceScale: { borderColor: '#1a1a1a', scaleMargins: { top: 0.08, bottom: 0.18 } },
@@ -37,8 +37,8 @@ export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; 
       localization: { timeFormatter: (t: number) => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ') + 'Z' },
     });
     chart.current = c;
-    wm.current = createTextWatermark(c.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [{ text: '', color: 'rgba(255,162,26,0.07)', fontSize: 64, fontStyle: 'bold' }] });
-    candles.current = c.addSeries(CandlestickSeries, { upColor: '#13e08a', downColor: '#ff3d55', borderVisible: false, wickUpColor: '#13e08a99', wickDownColor: '#ff3d5599', priceLineColor: '#ffa21a' });
+    wm.current = createTextWatermark(c.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [{ text: '', color: 'rgba(142,154,169,0.055)', fontSize: 64, fontStyle: 'bold' }] });
+    candles.current = c.addSeries(CandlestickSeries, { upColor: '#19d68e', downColor: '#ff4d61', borderVisible: false, wickUpColor: '#19d68e99', wickDownColor: '#ff4d6199', priceLineColor: '#ff8f1f' });
     vol.current = c.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     c.priceScale('vol').applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } });
     markers.current = createSeriesMarkers(candles.current, []);
@@ -48,7 +48,7 @@ export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; 
   // candles (+ live updates)
   useEffect(() => {
     let alive = true;
-    wm.current?.applyOptions({ lines: [{ text: `${sym(id)} · ${tf} · BOT TRADES`, color: 'rgba(255,162,26,0.07)', fontSize: 56, fontStyle: 'bold' }] });
+    wm.current?.applyOptions({ lines: [{ text: `${sym(id)} · ${tf} · BOT TRADES`, color: 'rgba(142,154,169,0.055)', fontSize: 56, fontStyle: 'bold' }] });
     const draw = () => {
       candles.current?.setData(data.current.map((b) => ({ time: (b.t / 1000) as UTCTimestamp, open: b.o, high: b.h, low: b.l, close: b.c })));
       vol.current?.setData(data.current.map((b) => ({ time: (b.t / 1000) as UTCTimestamp, value: b.v, color: b.c >= b.o ? 'rgba(19,224,138,.28)' : 'rgba(255,61,85,.28)' })));

@@ -12,7 +12,7 @@ export function MiniChart({ series, height = '100%', percent = false, pctDigits 
   useEffect(() => {
     chart.current = createChart(el.current!, {
       autoSize: true,
-      layout: { background: { color: 'transparent' }, textColor: '#8b97a5', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10 },
+      layout: { background: { color: 'transparent' }, textColor: '#8e9aa9', attributionLogo: false, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10 },
       grid: { vertLines: { color: '#0d0d0d' }, horzLines: { color: '#111' } },
       rightPriceScale: { borderColor: '#1d2630' }, leftPriceScale: { borderColor: '#1d2630', visible: series.some((s) => s.scale === 'left') },
       timeScale: { borderColor: '#1d2630', timeVisible: true, secondsVisible: true },

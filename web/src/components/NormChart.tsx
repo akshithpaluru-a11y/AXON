@@ -32,7 +32,7 @@ export function NormChart() {
   useEffect(() => {
     chart.current = createChart(el.current!, {
       autoSize: true,
-      layout: { background: { color: '#000' }, textColor: '#8f9cab', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#16202b', enableResize: false } },
+      layout: { background: { color: '#020304' }, textColor: '#8e9aa9', attributionLogo: false, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#16202b', enableResize: false } },
       grid: { vertLines: { color: '#0b1118' }, horzLines: { color: '#0b1118' } },
       rightPriceScale: { borderColor: '#16202b' }, timeScale: { borderColor: '#16202b', timeVisible: true },
       localization: { priceFormatter: (p: number) => `${(p * 100).toFixed(2)}%` },
@@ -46,8 +46,8 @@ export function NormChart() {
     if (!c || !series) return;
     const made: any[] = [];
     const pts = (a: { t: number; v: number }[]) => a.map((p) => ({ time: Math.floor(p.t / 1000) as UTCTimestamp, value: p.v }));
-    const b = c.addSeries(BaselineSeries, { baseValue: { type: 'price', price: 0 }, topLineColor: '#13e08a', topFillColor1: 'rgba(19,224,138,.42)', topFillColor2: 'rgba(19,224,138,.04)',
-      bottomLineColor: '#ff3d55', bottomFillColor1: 'rgba(255,61,85,.04)', bottomFillColor2: 'rgba(255,61,85,.42)', lineWidth: 2, priceLineVisible: false });
+    const b = c.addSeries(BaselineSeries, { baseValue: { type: 'price', price: 0 }, topLineColor: '#19d68e', topFillColor1: 'rgba(19,224,138,.42)', topFillColor2: 'rgba(19,224,138,.04)',
+      bottomLineColor: '#ff4d61', bottomFillColor1: 'rgba(255,61,85,.04)', bottomFillColor2: 'rgba(255,61,85,.42)', lineWidth: 2, priceLineVisible: false });
     b.setData(pts(series.BTC)); made.push(b);
     for (const [id, col] of [...LINES, ...Object.keys(series).filter((k) => !['BTC', 'ETH', 'SOL'].includes(k)).map((k) => [k, '#22d3ee'] as [string, string])]) {
       if (!series[id]?.length) continue;
@@ -57,7 +57,7 @@ export function NormChart() {
     const spread = series.BTC.filter((p) => eth.has(p.t)).map((p) => ({ t: p.t, v: eth.get(p.t)! - p.v }));
     if (spread.length) {
       const s = c.addSeries(BaselineSeries, { baseValue: { type: 'price', price: 0 }, topLineColor: '#ffd23f', topFillColor1: 'rgba(255,210,63,.45)', topFillColor2: 'rgba(255,210,63,.05)',
-        bottomLineColor: '#ff3d55', bottomFillColor1: 'rgba(255,61,85,.05)', bottomFillColor2: 'rgba(255,61,85,.45)', lineWidth: 1, priceLineVisible: false }, 1);
+        bottomLineColor: '#ff4d61', bottomFillColor1: 'rgba(255,61,85,.05)', bottomFillColor2: 'rgba(255,61,85,.45)', lineWidth: 1, priceLineVisible: false }, 1);
       s.setData(pts(spread)); made.push(s);
       c.panes()[1]?.setStretchFactor(0.42);
     }
@@ -74,7 +74,7 @@ export function NormChart() {
       </div></div>
       <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
         <div style={{ position: 'absolute', left: 8, top: 4, zIndex: 3, pointerEvents: 'none', fontSize: 10.5, lineHeight: 1.5 }}>
-          <span className="legend-chip"><i style={{ background: '#13e08a' }} />BTC <b className={cls(last('BTC'))}>{pct(last('BTC'))}</b></span>
+          <span className="legend-chip"><i style={{ background: '#19d68e' }} />BTC <b className={cls(last('BTC'))}>{pct(last('BTC'))}</b></span>
           {LINES.map(([id, col]) => <span key={id} className="legend-chip"><i style={{ background: col }} />{id} <b className={cls(last(id))}>{pct(last(id))}</b></span>)}
           {series && Object.keys(series).filter((k) => !['BTC', 'ETH', 'SOL'].includes(k)).map((k) => <span key={k} className="legend-chip"><i style={{ background: '#22d3ee' }} />{k} <b className={cls(last(k))}>{pct(last(k))}</b></span>)}
         </div>

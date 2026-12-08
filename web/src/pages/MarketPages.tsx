@@ -66,7 +66,7 @@ export function MktPage() {
         <div className="panel" style={{ flex: 'none' }}>
           <div className="ph"><span className="ttl">Market pulse</span></div>
           <div className="row" style={{ padding: '8px 10px', gap: 12, alignItems: 'center' }}>
-            <Donut size={78} thick={11} parts={[{ v: up, c: '#13e08a', label: `${up} up` }, { v: n - up, c: '#ff3d55', label: `${n - up} down` }]} center={<><b style={{ fontSize: 16, color: '#fff' }}>{n ? `${up}/${n}` : '—'}</b><span className="dim2" style={{ fontSize: 9 }}>UP 24H</span></>} />
+            <Donut size={78} thick={11} parts={[{ v: up, c: '#19d68e', label: `${up} up` }, { v: n - up, c: '#ff4d61', label: `${n - up} down` }]} center={<><b style={{ fontSize: 16, color: '#fff' }}>{n ? `${up}/${n}` : '—'}</b><span className="dim2" style={{ fontSize: 9 }}>UP 24H</span></>} />
             <div className="col" style={{ gap: 6 }}>
               <div><div className="k-lbl">Median 24h</div><div className={`big-num ${cls(ag?.medianRet24h)}`} style={{ fontSize: 20 }}>{pct(ag?.medianRet24h)}</div></div>
               <div className="row" style={{ gap: 14 }}>

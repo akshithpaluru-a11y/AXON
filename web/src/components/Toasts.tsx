@@ -23,15 +23,21 @@ export function chime(kind: 'buy' | 'win' | 'loss') {
 }
 
 export function MiniFace({ mood, size = 30 }: { mood: 'up' | 'down' | 'flat'; size?: number }) {
+  // Mini Claude's head: white shell, dark visor, LED eyes coloured by mood, antenna node in the AXON orange
+  const eye = mood === 'up' ? '#19d68e' : mood === 'down' ? '#ff4d61' : '#bfe3ff';
   return (
-    <svg width={size} height={size} viewBox="-17 -15 34 32" style={{ flex: 'none' }}>
-      <circle cx={0} cy={2} r={14} fill="#e8834d" />
-      {mood === 'up' ? <g><rect x={-10} y={-2} width={8} height={4.5} rx={1.4} fill="#000" /><rect x={2} y={-2} width={8} height={4.5} rx={1.4} fill="#000" /></g>
-        : <g><ellipse cx={-5} cy={1} rx={1.8} ry={2.2} fill="#1a1a1a" /><ellipse cx={5} cy={1} rx={1.8} ry={2.2} fill="#1a1a1a" /></g>}
-      {mood === 'up' && <path d="M-5,8 Q0,12 5,8" stroke="#1a1a1a" strokeWidth={1.6} fill="none" strokeLinecap="round" />}
-      {mood === 'flat' && <path d="M-4,9 L4,9" stroke="#1a1a1a" strokeWidth={1.6} strokeLinecap="round" />}
-      {mood === 'down' && <><path d="M-5,10 Q0,6.5 5,10" stroke="#1a1a1a" strokeWidth={1.6} fill="none" strokeLinecap="round" /><path d="M11,-6 q2,4 0,6 q-2,-2 0,-6z" fill="#7cc7ff" /></>}
-      <path d="M-14,1 A14,14 0 0 1 14,1" stroke="#222" strokeWidth={2.4} fill="none" />
+    <svg width={size} height={size} viewBox="-19 -22 38 38" style={{ flex: 'none' }}>
+      <defs><linearGradient id="mfshell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#f2f5f8" /><stop offset="1" stopColor="#9ba7b5" /></linearGradient></defs>
+      <line x1={0} y1={-9} x2={0} y2={-17} stroke="#9aa6b4" strokeWidth={1.2} />
+      <circle cx={0} cy={-18} r={2.6} fill="#ff8f1f" />
+      <rect x={-16} y={-10} width={32} height={25} rx={10} fill="url(#mfshell)" />
+      <rect x={-12} y={-3} width={24} height={12} rx={5.5} fill="#05080c" />
+      <g stroke={eye} fill={eye} strokeLinecap="round" strokeWidth={1.8} style={{ filter: `drop-shadow(0 0 1.5px ${eye})` }}>
+        {mood === 'up' && <><path d="M-8,4.5 q2.4,-3.8 4.8,0" fill="none" /><path d="M3.2,4.5 q2.4,-3.8 4.8,0" fill="none" /></>}
+        {mood === 'flat' && <><rect x={-8} y={0.5} width={4.6} height={4.2} rx={1.5} stroke="none" /><rect x={3.4} y={0.5} width={4.6} height={4.2} rx={1.5} stroke="none" /></>}
+        {mood === 'down' && <><path d="M-8,1.5 l4.6,2" fill="none" /><path d="M8,1.5 l-4.6,2" fill="none" /></>}
+      </g>
+      <path d="M-16.5,1 C-16.5,-14 16.5,-14 16.5,1" stroke="#0e141b" strokeWidth={2.4} fill="none" />
     </svg>
   );
 }

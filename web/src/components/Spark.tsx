@@ -10,7 +10,7 @@ export function Spark({ data, w = 90, h = 22, fill = true }: { data: number[]; w
   const gid = `sg${up ? 'u' : 'd'}`;
   return (
     <svg width={w} height={h} style={{ display: 'block' }}>
-      <defs><linearGradient id={gid} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={up ? '#13e08a' : '#ff3d55'} stopOpacity=".35" /><stop offset="1" stopColor={up ? '#13e08a' : '#ff3d55'} stopOpacity="0" /></linearGradient></defs>
+      <defs><linearGradient id={gid} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={up ? '#19d68e' : '#ff4d61'} stopOpacity=".35" /><stop offset="1" stopColor={up ? '#19d68e' : '#ff4d61'} stopOpacity="0" /></linearGradient></defs>
       {fill && <path d={`${d}L${pts[pts.length - 1][0]},${h}L${pts[0][0]},${h}Z`} fill={`url(#${gid})`} />}
       <path d={d} fill="none" stroke={c} strokeWidth="1.4" />
       <circle cx={pts[pts.length - 1][0]} cy={pts[pts.length - 1][1]} r="1.8" fill={c} />

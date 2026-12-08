@@ -5,6 +5,7 @@ import { useStore, usePoll, select, goto } from '../lib/store';
 const EMPTY: any[] = [];
 import { px, pct, usd, cls, num, ok, ago } from '../lib/fmt';
 import { MiniFace, soundOn, chime } from './Toasts';
+import { AxonMark } from './Brand';
 
 function Tape() {
   const assets = useStore((s) => s.instruments?.assets) ?? EMPTY;
@@ -52,7 +53,7 @@ export function TopBar() {
   const ret = eq ? eq.equity / start - 1 : null;
   return (
     <div className="topbar">
-      <div className="logo">AXON</div>
+      <div className="logo"><AxonMark />AXON<span className="ver">PAPER</span></div>
       <Tape />
       <div className="tb-right">
         {killed && <div className="tb-item" style={{ background: 'var(--crit)', color: '#000', fontWeight: 800 }}>KILL SWITCH</div>}
@@ -60,7 +61,8 @@ export function TopBar() {
         <div className="tb-item" style={{ cursor: 'pointer' }} onClick={() => goto('BOT')} title="Paper account return since start · click for bot performance"><span className="b paper">PAPER</span><span className={cls(ret)} style={{ fontWeight: 800 }}>{pct(ret)}</span></div>
         <div className="tb-item" title={health.map((h: any) => `${h.source}: ${h.status}`).join('\n')}><span className={`dot ${ws ? (bad.length ? 'stale' : 'live') : 'offline'}`} /> FEEDS {live}/{health.length}</div>
         <div className="tb-item" title={llm ? (llm.status === 'ready' ? `LLM brief synthesis: ${llm.model}. Agents remain deterministic.` : llm.reason) : 'unknown'}><span className="k">AI</span><span className={llm?.status === 'ready' ? 'up' : 'dim'}>{llm?.status === 'ready' ? 'LLM+DET' : 'DET'}</span></div>
-        <div className="tb-item amb" style={{ fontWeight: 800 }}>{new Date(now).toISOString().slice(11, 19)} UTC</div>
+        <div className="tb-item tb-clock" title={new Date(now).toString()}>{new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}<small>LOCAL</small></div>
+        <div className="tb-item tb-clock" style={{ color: 'var(--tx2)' }}>{new Date(now).toISOString().slice(11, 16)}<small>UTC</small></div>
       </div>
     </div>
   );
@@ -82,7 +84,7 @@ function BotPulse() {
       <span className="k">BOT</span>
       <span className={`dot ${fresh ? 'live' : 'stale'}`} />
       <span className={fresh ? 'up' : 'dim'}>{a ? (fresh ? `${live} live · ${ago(a.lastEval)}` : live ? `${live} live · waiting for a bar` : 'no live strategies') : '…'}</span>
-      <span className="bot-snd" onClick={toggle} title={snd ? 'trade sounds on (click to mute)' : 'trade sounds off (click to turn on)'}>{snd ? '🔔' : '🔕'}</span>
+      <span className="bot-snd" onClick={toggle} title={snd ? 'trade sounds on (click to mute)' : 'trade sounds off (click to turn on)'}><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3H2.5z" fill="currentColor" fillOpacity=".25" />{snd ? <><path d="M11 5.5a3.5 3.5 0 0 1 0 5" /><path d="M12.8 3.8a6 6 0 0 1 0 8.4" /></> : <path d="M11 6l4 4M15 6l-4 4" />}</svg></span>
     </div>
   );
 }

@@ -15,9 +15,25 @@ const dur = (ms: number | null | undefined) => {
 const REASON: Record<string, string> = { target: 'take-profit hit', stop: 'stop-loss hit', time_stop: 'time limit', operator_close: 'closed by you', flatten: 'flatten-all', kill: 'kill switch' };
 const VERDICT: Record<string, { s: string; label: string }> = { keep: { s: 'idle', label: 'KEEP' }, improve: { s: 'running', label: 'IMPROVE' }, retire: { s: 'rejected', label: 'RETIRED' } };
 
-function Kpi({ k, v, c, sub, big }: { k: string; v: React.ReactNode; c?: string; sub?: React.ReactNode; big?: boolean }) {
+/** Faint area sparkline drawn behind a KPI (real series only). */
+function KpiSpark({ pts, up }: { pts: number[]; up: boolean }) {
+  if (pts.length < 2) return null;
+  const lo = Math.min(...pts), hi = Math.max(...pts), r = hi - lo || 1;
+  const line = pts.map((v, i) => `${i ? 'L' : 'M'}${((i / (pts.length - 1)) * 100).toFixed(2)},${(38 - ((v - lo) / r) * 34).toFixed(2)}`).join(' ');
+  const c = up ? '#19d68e' : '#3a8dff'; // a losing curve is drawn in neutral blue so it doesn't fight the red number
   return (
-    <div style={{ padding: '8px 14px', borderRight: '1px solid #111', minWidth: 0 }}>
+    <svg className="kpi-spark" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden>
+      <defs><linearGradient id="kpisg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={c} stopOpacity=".22" /><stop offset="1" stopColor={c} stopOpacity="0" /></linearGradient></defs>
+      <path d={`${line} L100,40 L0,40 Z`} fill="url(#kpisg)" />
+      <path d={line} fill="none" stroke={c} strokeOpacity=".7" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function Kpi({ k, v, c, sub, big, bg }: { k: string; v: React.ReactNode; c?: string; sub?: React.ReactNode; big?: boolean; bg?: React.ReactNode }) {
+  return (
+    <div className="kpi" style={{ padding: '8px 14px', minWidth: 0 }}>
+      {bg}
       <div className="k-lbl">{k}</div>
       <div className={`big-num ${c ?? ''}`} style={{ fontSize: big ? 30 : 19, marginTop: 2 }}>{v}</div>
       {sub && <div className="dim2" style={{ fontSize: 10, marginTop: 2 }}>{sub}</div>}
@@ -38,9 +54,9 @@ export function BotPage() {
       cum += t.pnl / d.startingCash;
       bars.push({ t: time, v: t.ret ?? 0 }); line.push({ t: time, v: cum });
     }
-    return [{ name: 'trade %', type: 'hist' as const, data: bars, scale: 'left' as const }, { name: 'cumulative', type: 'line' as const, color: '#ffa21a', data: line }];
+    return [{ name: 'trade %', type: 'hist' as const, data: bars, scale: 'left' as const }, { name: 'cumulative', type: 'line' as const, color: '#ff8f1f', data: line }];
   }, [d]);
-  const eqSeries = useMemo(() => (d?.equityCurve?.length ? [{ name: 'equity', type: 'area' as const, color: '#2f9bff', data: d.equityCurve.map((r: any) => ({ t: r.ts, v: r.equity })) }] : []), [d]);
+  const eqSeries = useMemo(() => (d?.equityCurve?.length ? [{ name: 'equity', type: 'area' as const, color: '#3a8dff', data: d.equityCurve.map((r: any) => ({ t: r.ts, v: r.equity })) }] : []), [d]);
   if (!d) return <div className="empty">loading paper ledger…</div>;
   const s = d.stats;
   const act = (id: string, a: string) => void post(`/bot/strategy/${id}/${a}`).then(reload);
@@ -49,7 +65,7 @@ export function BotPage() {
       <div className="panel" style={{ flex: 'none' }}>
         <div className="ph"><span className="ttl">Bot performance · paper account</span><div className="sp"><span className="dim2">started with {usd(d.startingCash, 0)} · as of {tUtc(d.asOf)}Z · live, updates on every fill</span></div></div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.4fr) repeat(7, minmax(0,1fr))' }}>
-          <Kpi big k="Account return" v={pct(d.ret)} c={cls(d.ret)} sub={<>equity {usd(d.equity, 2)}</>} />
+          <Kpi big k="Account return" v={pct(d.ret)} c={cls(d.ret)} sub={<>equity {usd(d.equity, 2)}</>} bg={<KpiSpark pts={(d.equityCurve ?? []).map((r: any) => r.equity)} up={d.ret >= 0} />} />
           <Kpi k="Realized P&L" v={usd(d.realized)} c={cls(d.realized)} sub={`fees paid ${usd(d.fees)}`} />
           <Kpi k="Open P&L" v={usd(d.unrealized)} c={cls(d.unrealized)} sub={`${d.open.length} open position(s)`} />
           <Kpi k="Trades" v={s.trades} sub={`${s.wins} won · ${s.losses} lost`} />
@@ -64,7 +80,7 @@ export function BotPage() {
       <Readiness d={d} />
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 6, height: 210, flex: 'none' }}>
-        <div className="panel"><div className="ph"><span className="ttl">Every trade</span><div className="sp"><span className="legend-chip"><i style={{ background: '#13e08a' }} />trade % (left)</span><span className="legend-chip"><i style={{ background: '#ffa21a' }} />cumulative account % (right)</span></div></div>
+        <div className="panel"><div className="ph"><span className="ttl">Every trade</span><div className="sp"><span className="legend-chip"><i style={{ background: '#19d68e' }} />trade % (left)</span><span className="legend-chip"><i style={{ background: '#ff8f1f' }} />cumulative account % (right)</span></div></div>
           <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{tradeSeries.length ? <MiniChart series={tradeSeries} percent pctDigits={2} /> : <div className="empty">No closed trades yet. The bot only trades when a strategy signal passes scoring and every risk check.</div>}</div></div>
         <div className="panel"><div className="ph"><span className="ttl">Equity</span></div>
           <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{eqSeries.length ? <MiniChart series={eqSeries} /> : <div className="empty">No equity snapshots yet.</div>}</div></div>
@@ -117,7 +133,7 @@ export function BotPage() {
             <tr key={st.id}>
               <td><b className="amb">{st.id}</b><span className="dim2">@{st.version}</span></td>
               <td>{st.stage === 'retired' ? <Badge s="rejected">retired</Badge> : st.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s="pending">{st.stage}</Badge>}</td>
-              <td style={{ minWidth: 90 }} title="share of the normal risk-policy size this strategy bets next trade"><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><div className="pbar" style={{ width: 46, marginTop: 0 }}><i style={{ width: `${Math.round((st.size ?? 1) * 100)}%`, background: (st.size ?? 1) < 0.5 ? 'linear-gradient(90deg,#c0392b,#ff3d55)' : undefined }} /></div><b style={{ color: '#fff' }}>{Math.round((st.size ?? 1) * 100)}%</b></div></td>
+              <td style={{ minWidth: 90 }} title="share of the normal risk-policy size this strategy bets next trade"><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><div className="pbar" style={{ width: 46, marginTop: 0 }}><i style={{ width: `${Math.round((st.size ?? 1) * 100)}%`, background: (st.size ?? 1) < 0.5 ? 'linear-gradient(90deg,#c0392b,#ff4d61)' : undefined }} /></div><b style={{ color: '#fff' }}>{Math.round((st.size ?? 1) * 100)}%</b></div></td>
               <td className="r">{st.trades}</td><td className="r">{ok(st.winRate) ? pct(st.winRate, 0, false) : '—'}</td>
               <td className={`r ${cls(st.pnl)}`} style={{ fontWeight: 700 }}>{usd(st.pnl)}</td>
               <td className="r"><span className="hc" style={heat(st.avgRet, 0.01)}>{pct(st.avgRet)}</span></td>
@@ -178,7 +194,7 @@ function Readiness({ d }: { d: any }) {
           <div key={r.k} className="ready-row">
             <div className="k-lbl">{r.k} <span className="dim2" style={{ textTransform: 'none' }}>need {r.need}</span></div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}><b className={r.ok ? 'up' : ''} style={{ fontSize: 15, color: r.ok ? undefined : '#fff' }}>{r.show}</b><span className={r.ok ? 'up' : 'dn'}>{r.ok ? '✓' : '✗'}</span></div>
-            <div className="pbar"><i style={{ width: `${Math.round(Math.max(0, Math.min(1, r.prog)) * 100)}%`, background: r.ok ? undefined : 'linear-gradient(90deg,#8a5a00,#ffa21a)' }} /></div>
+            <div className="pbar"><i style={{ width: `${Math.round(Math.max(0, Math.min(1, r.prog)) * 100)}%`, background: r.ok ? undefined : 'linear-gradient(90deg,#7a3f08,#ff8f1f)' }} /></div>
           </div>
         ))}
       </div>

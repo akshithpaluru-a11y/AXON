@@ -2,7 +2,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useStore, goto, select, getState } from './lib/store';
 import { PAGES, pageByCode } from './pages/registry';
-import { Boot } from './components/Boot';
+import { Intro } from './components/Intro';
 import { TopBar } from './components/TopBar';
 import { Watchlist } from './components/Watchlist';
 import { IntelStream } from './components/IntelStream';
@@ -12,18 +12,23 @@ import { Splitter, useLayout } from './components/Layout';
 import { ago } from './lib/fmt';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toasts } from './components/Toasts';
+import { NAV_GROUPS } from './components/Brand';
 
 const Pages = lazy(() => import('./pages/Pages'));
 
 export default function App() {
-  const [entered, setEntered] = useState(() => sessionStorage.getItem('axon.entered') === '1');
-  const boot = useStore((s) => s.boot);
-  if (!entered) return <Boot onEnter={() => { sessionStorage.setItem('axon.entered', '1'); setEntered(true); }} />;
-  if (boot && !boot.ready && !sessionStorage.getItem('axon.degraded')) { /* server restarted mid-session: show boot again */ }
-  return <Terminal />;
+  // intro → (crossfade) → terminal. The intro plays once per browser tab; type INTRO in the command line to replay it.
+  const [phase, setPhase] = useState<'intro' | 'leaving' | 'done'>(() => (sessionStorage.getItem('axon.entered') === '1' ? 'done' : 'intro'));
+  return (
+    <>
+      {phase !== 'intro' && <Terminal reveal={phase === 'leaving'} />}
+      {phase !== 'done' && <Intro onLeave={() => setPhase('leaving')} onDone={() => { sessionStorage.setItem('axon.entered', '1'); setPhase('done'); }} />}
+    </>
+  );
 }
 
-function Terminal() {
+function Terminal({ reveal = false }: { reveal?: boolean }) {
+  const [revealed] = useState(reveal);
   const [L, setL] = useLayout();
   const [palette, setPalette] = useState(false);
   const page = useStore((s) => s.page);
@@ -50,6 +55,7 @@ function Terminal() {
   function runCmd(raw: string) {
     const v = raw.trim().toUpperCase().replace(/<?GO>?$/, '').trim();
     if (!v) return;
+    if (v === 'INTRO') { sessionStorage.removeItem('axon.entered'); location.reload(); return; }
     const [a, b] = v.split(/\s+/);
     if (pageByCode.has(a)) goto(a);
     const asset = pageByCode.has(a) ? b : a;
@@ -58,18 +64,29 @@ function Terminal() {
   }
 
   return (
-    <div className="app">
+    <div className={`app ${revealed ? 'reveal' : ''}`}>
       <ErrorBoundary label="top bar"><TopBar /></ErrorBoundary>
       <div className="navbar">
-        <input ref={cmdRef} className="cmd" value={cmd} placeholder="CMD › e.g. FLOW ETH <GO>  (/)" onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') runCmd(cmd); if (e.key === 'Escape') { setCmd(''); cmdRef.current?.blur(); } }} />
-        {PAGES.map((p, i) => <div key={p.code} className={`tab ${page === p.code ? 'on' : ''} ${p.blocked ? 'blk' : ''}`} title={`${p.name} — ${p.desc}${i < 9 ? ` (Alt+${i + 1})` : ''}${p.blocked ? `\nBLOCKED: ${p.blocked}` : ''}`} onClick={() => goto(p.code)}>{p.code}</div>)}
+        <div className="cmdwrap">
+          <span className="pr">›</span>
+          <input ref={cmdRef} className="cmd" value={cmd} placeholder="FLOW ETH  ·  press / to type" onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') runCmd(cmd); if (e.key === 'Escape') { setCmd(''); cmdRef.current?.blur(); } }} />
+          <span className="go" onClick={() => runCmd(cmd)} title="run the command (Enter)">GO</span>
+        </div>
+        {NAV_GROUPS.map((g) => (
+          <div key={g.k} className="grp" style={{ ['--gc' as any]: g.color }}>
+            <span className="grp-k">{g.k}</span>
+            {g.codes.map((code) => { const i = PAGES.findIndex((x) => x.code === code); const p = PAGES[i]; if (!p) return null;
+              return <div key={p.code} className={`tab ${page === p.code ? 'on' : ''} ${p.blocked ? 'blk' : ''}`} title={`${p.name} — ${p.desc}${i < 9 ? ` (Alt+${i + 1})` : ''}${p.blocked ? `\nBLOCKED: ${p.blocked}` : ''}`} onClick={() => goto(p.code)}>{p.code}</div>; })}
+          </div>
+        ))}
+        {PAGES.filter((p) => !NAV_GROUPS.some((g) => g.codes.includes(p.code))).map((p) => <div key={p.code} className={`tab ${page === p.code ? 'on' : ''}`} onClick={() => goto(p.code)}>{p.code}</div>)}
         <div className="tab" style={{ marginLeft: 'auto' }} onClick={() => setPalette(true)} title="Command palette">⌘K</div>
       </div>
       <div className="main">
         {L.leftOpen ? <><div style={{ width: L.left, flex: 'none', display: 'flex' }}><ErrorBoundary label="watchlist"><Watchlist /></ErrorBoundary></div><Splitter axis="x" value={L.left} onChange={(v) => setL({ left: v })} min={200} max={520} /></>
           : <div className="collapsed-rail" onClick={() => setL({ leftOpen: true })}>WATCHLIST ›</div>}
         <div className="center">
-          <div className="grow" style={{ minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <div key={page} className="grow page-in" style={{ minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <ErrorBoundary key={page} label={page}><Suspense fallback={<div className="empty">loading…</div>}><Pages code={page} /></Suspense></ErrorBoundary>
           </div>
           {L.bottomOpen ? <><Splitter axis="y" value={L.bottom} onChange={(v) => setL({ bottom: v })} sign={-1} min={90} max={600} /><div style={{ height: L.bottom, flex: 'none' }}><ErrorBoundary label="execution"><ExecPanel /></ErrorBoundary></div></>

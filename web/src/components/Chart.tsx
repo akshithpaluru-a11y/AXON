@@ -17,7 +17,7 @@ const TF_SEC: Record<string, number> = { '1s': 1, '5s': 5, '15s': 15, '30s': 30,
 type ChartType = 'candle' | 'bar' | 'line' | 'area' | 'heikin';
 const IND = ['VOL', 'EMA20', 'EMA50', 'EMA200', 'BB', 'VWAP', 'ICHI', 'RSI', 'MACD'] as const;
 type Ind = (typeof IND)[number];
-const COL = { up: '#13e08a', dn: '#ff3d55', grid: '#0b1118', tx: '#8f9cab', amber: '#ffa21a', blue: '#2f9bff', violet: '#b18cff', cyan: '#22d3ee', pink: '#f472b6' };
+const COL = { up: '#19d68e', dn: '#ff4d61', grid: '#0b1118', tx: '#8f9cab', amber: '#ff8f1f', blue: '#3a8dff', violet: '#b18cff', cyan: '#22d3ee', pink: '#f472b6' };
 const VUP = 'rgba(19,224,138,.38)', VDN = 'rgba(255,61,85,.38)';
 const COMPACT_TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 
@@ -63,7 +63,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
   useEffect(() => {
     const chart = createChart(box.current!, {
       autoSize: true,
-      layout: { background: { color: '#000' }, textColor: COL.tx, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#16202b' } },
+      layout: { background: { color: '#020304' }, textColor: COL.tx, attributionLogo: false, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#16202b' } },
       grid: { vertLines: { color: COL.grid }, horzLines: { color: COL.grid } },
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' }, horzLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' } },
       rightPriceScale: { borderColor: '#16202b' },
@@ -71,7 +71,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
       localization: { timeFormatter: (t: number) => new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ') + 'Z' },
     });
     chartRef.current = chart;
-    wmRef.current = createTextWatermark(chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [{ text: '', color: 'rgba(255,162,26,0.07)', fontSize: compact ? 42 : 72, fontStyle: 'bold' }] });
+    wmRef.current = createTextWatermark(chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [{ text: '', color: 'rgba(142,154,169,0.055)', fontSize: compact ? 42 : 72, fontStyle: 'bold' }] });
     drawRef.current = new DrawingsPrimitive(() => dataRef.current.map((c) => c.t / 1000), () => TF_SEC[S.current.tf] ?? 60);
     chart.subscribeCrosshairMove((p) => {
       const d = p.time ? dataRef.current.find((c) => c.t / 1000 === p.time) ?? null : null;
@@ -108,7 +108,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
 
   useEffect(() => { mainRef.current?.priceScale().applyOptions({ mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal }); }, [logScale, type]);
   useEffect(() => { chartRef.current?.applyOptions({ timeScale: { secondsVisible: TF_SEC[tf] < 60 } }); }, [tf]);
-  useEffect(() => { wmRef.current?.applyOptions({ lines: [{ text: `${sym(id)} · ${tf}`, color: 'rgba(255,162,26,0.07)', fontSize: compact ? 42 : 72, fontStyle: 'bold' }] }); }, [id, tf, compact]);
+  useEffect(() => { wmRef.current?.applyOptions({ lines: [{ text: `${sym(id)} · ${tf}`, color: 'rgba(142,154,169,0.055)', fontSize: compact ? 42 : 72, fontStyle: 'bold' }] }); }, [id, tf, compact]);
 
   // ---- data load + live subscription
   useEffect(() => {
@@ -199,7 +199,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
       if (inds.has('MACD')) {
         const m = macd(close);
         const h = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, pane);
-        h.setData(m.hist.map((v, i) => (Number.isFinite(v) ? { time: ts(times[i]), value: v, color: v >= 0 ? (v >= (m.hist[i - 1] ?? -Infinity) ? '#13e08a' : 'rgba(19,224,138,.4)') : (v <= (m.hist[i - 1] ?? Infinity) ? '#ff3d55' : 'rgba(255,61,85,.4)') } : { time: ts(times[i]) })) as any);
+        h.setData(m.hist.map((v, i) => (Number.isFinite(v) ? { time: ts(times[i]), value: v, color: v >= 0 ? (v >= (m.hist[i - 1] ?? -Infinity) ? '#19d68e' : 'rgba(19,224,138,.4)') : (v <= (m.hist[i - 1] ?? Infinity) ? '#ff4d61' : 'rgba(255,61,85,.4)') } : { time: ts(times[i]) })) as any);
         indRef.current.push(h);
         add(m.line, COL.blue, pane); add(m.signal, COL.amber, pane);
       }

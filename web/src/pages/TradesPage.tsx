@@ -83,7 +83,7 @@ export function TradesPage() {
       <div className="tvis-side">
         <div className="panel" style={{ flex: 'none' }}>
           <div className="ph"><span className="ttl nowrap">Mini Claude</span><div className="sp">{d && <span className={cls(d.ret)} style={{ fontWeight: 800 }}>account {pct(d.ret)}</span>}</div></div>
-          <TraderDesk spark={spark} summary={d} />
+          <TraderDesk spark={spark} summary={d} coin={sym(id).replace('-USD', '')} />
         </div>
         <div className="panel" style={{ flex: 1, minHeight: 0 }}>
           <div className="ph"><span className="ttl">{sym(id).replace('-USD', '')} trades · click to zoom</span></div>
