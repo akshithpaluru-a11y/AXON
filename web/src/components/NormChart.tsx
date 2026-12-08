@@ -36,7 +36,7 @@ export function NormChart() {
       grid: { vertLines: { color: '#0b1118' }, horzLines: { color: '#0b1118' } },
       rightPriceScale: { borderColor: '#16202b' }, timeScale: { borderColor: '#16202b', timeVisible: true },
       localization: { priceFormatter: (p: number) => `${(p * 100).toFixed(2)}%` },
-      crosshair: { horzLine: { color: '#ff9f0a66' }, vertLine: { color: '#ff9f0a66' } },
+      crosshair: { horzLine: { color: '#8e9aa955', labelBackgroundColor: '#263040' }, vertLine: { color: '#8e9aa955', labelBackgroundColor: '#263040' } },
     });
     return () => { chart.current?.remove(); chart.current = null; };
   }, []);

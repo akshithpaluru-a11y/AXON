@@ -14,6 +14,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toasts } from './components/Toasts';
 import { NAV_GROUPS } from './components/Brand';
 import { CmdBar } from './components/CmdBar';
+import { Shortcuts } from './components/Shortcuts';
 
 const Pages = lazy(() => import('./pages/Pages'));
 
@@ -32,6 +33,7 @@ function Terminal({ reveal = false }: { reveal?: boolean }) {
   const [revealed] = useState(reveal);
   const [L, setL] = useLayout();
   const [palette, setPalette] = useState(false);
+  const [help, setHelp] = useState(false);
   const page = useStore((s) => s.page);
   const cmdRef = useRef<HTMLInputElement>(null);
 
@@ -40,6 +42,8 @@ function Terminal({ reveal = false }: { reveal?: boolean }) {
       const typing = (e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA' || (e.target as HTMLElement)?.tagName === 'SELECT';
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); return; }
       if (typing) return;
+      if (e.key === '?') { e.preventDefault(); setHelp((h) => !h); return; }
+      if (e.key === 'Escape') setHelp(false);
       if (e.key === '/') { e.preventDefault(); cmdRef.current?.focus(); }
       else if (e.altKey && e.code === 'BracketLeft') setL({ leftOpen: !getStateL().leftOpen });
       else if (e.altKey && e.code === 'BracketRight') setL({ rightOpen: !getStateL().rightOpen });
@@ -90,14 +94,15 @@ function Terminal({ reveal = false }: { reveal?: boolean }) {
         {L.rightOpen ? <><Splitter axis="x" value={L.right} onChange={(v) => setL({ right: v })} sign={-1} min={240} max={640} /><div style={{ width: L.right, flex: 'none', display: 'flex' }}><ErrorBoundary label="intel"><IntelStream /></ErrorBoundary></div></>
           : <div className="collapsed-rail" style={{ borderLeft: '1px solid var(--line)' }} onClick={() => setL({ rightOpen: true })}>‹ INTELLIGENCE</div>}
       </div>
-      <StatusBar />
+      <StatusBar onHelp={() => setHelp(true)} />
       {palette && <Palette onClose={() => setPalette(false)} />}
+      {help && <Shortcuts onClose={() => setHelp(false)} />}
       <Toasts />
     </div>
   );
 }
 
-function StatusBar() {
+function StatusBar({ onHelp }: { onHelp: () => void }) {
   const health = useStore((s) => s.health);
   const ws = useStore((s) => s.wsConnected);
   const jobs = useStore((s) => s.jobs);
@@ -108,7 +113,7 @@ function StatusBar() {
       {health.map((h: any) => <span key={h.source} title={`${h.note ?? ''}\nlag p50 ${h.lagP50 ?? '—'}ms p95 ${h.lagP95 ?? '—'}ms · ${h.msgPerSec} msg/s · reconnects ${h.reconnects}${h.lastError ? `\nlast error: ${h.lastError}` : ''}`}><span className={`dot ${h.status}`} /> {h.source}{h.lagP50 != null ? ` ${h.lagP50}ms` : ''}</span>)}
       <span style={{ marginLeft: 'auto' }}>SEL {sel}</span>
       <span>last agent job {jobs[0] ? `${jobs[0].agent} ${ago(jobs[0].ts)} ago` : '—'}</span>
-      <span>⌘K palette · / command · Alt+[ ] \ panels · Alt+1–9 pages</span>
+      <span className="sb-help" onClick={onHelp}>⌘K palette · / command · Alt+[ ] \ panels · <b>?</b> shortcuts</span>
     </div>
   );
 }

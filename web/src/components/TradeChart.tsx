@@ -31,7 +31,7 @@ export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; 
       autoSize: true,
       layout: { background: { color: '#020304' }, textColor: '#8e9aa9', attributionLogo: false, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10 },
       grid: { vertLines: { color: '#0b0b0b' }, horzLines: { color: '#101010' } },
-      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' }, horzLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#8e9aa955', labelBackgroundColor: '#263040' }, horzLine: { color: '#8e9aa955', labelBackgroundColor: '#263040' } },
       rightPriceScale: { borderColor: '#1a1a1a', scaleMargins: { top: 0.08, bottom: 0.18 } },
       timeScale: { borderColor: '#1a1a1a', timeVisible: true, secondsVisible: false, rightOffset: 8 },
       localization: { timeFormatter: (t: number) => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ') + 'Z' },

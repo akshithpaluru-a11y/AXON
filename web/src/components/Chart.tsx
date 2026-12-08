@@ -65,7 +65,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
       autoSize: true,
       layout: { background: { color: '#020304' }, textColor: COL.tx, attributionLogo: false, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#16202b' } },
       grid: { vertLines: { color: COL.grid }, horzLines: { color: COL.grid } },
-      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' }, horzLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#8e9aa955', labelBackgroundColor: '#263040' }, horzLine: { color: '#8e9aa955', labelBackgroundColor: '#263040' } },
       rightPriceScale: { borderColor: '#16202b' },
       timeScale: { borderColor: '#16202b', timeVisible: true, secondsVisible: false, rightOffset: 6 },
       localization: { timeFormatter: (t: number) => new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ') + 'Z' },

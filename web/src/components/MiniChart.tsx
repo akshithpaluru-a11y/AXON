@@ -26,10 +26,10 @@ export function MiniChart({ series, height = '100%', percent = false, pctDigits 
     if (!c) return;
     const made: any[] = [];
     for (const s of series) {
-      const opts = { color: s.color ?? '#ffb000', priceScaleId: s.scale ?? 'right', lastValueVisible: true, priceLineVisible: false };
-      const x = s.type === 'hist' ? c.addSeries(HistogramSeries, opts) : s.type === 'area' ? c.addSeries(AreaSeries, { ...opts, lineColor: s.color ?? '#ffb000', topColor: alpha(s.color ?? '#ffb000', 0.22), bottomColor: alpha(s.color ?? '#ffb000', 0) }) : c.addSeries(LineSeries, { ...opts, lineWidth: 2 });
+      const opts = { color: s.color ?? '#3a8dff', priceScaleId: s.scale ?? 'right', lastValueVisible: true, priceLineVisible: false };
+      const x = s.type === 'hist' ? c.addSeries(HistogramSeries, opts) : s.type === 'area' ? c.addSeries(AreaSeries, { ...opts, lineColor: s.color ?? '#3a8dff', topColor: alpha(s.color ?? '#3a8dff', 0.22), bottomColor: alpha(s.color ?? '#3a8dff', 0) }) : c.addSeries(LineSeries, { ...opts, lineWidth: 2 });
       const seen = new Set<number>();
-      const pts = s.data.map((d) => ({ time: Math.floor(d.t / 1000) as UTCTimestamp, value: d.v, ...(s.type === 'hist' ? { color: d.v >= 0 ? 'rgba(31,209,138,.7)' : 'rgba(255,77,94,.7)' } : {}) }))
+      const pts = s.data.map((d) => ({ time: Math.floor(d.t / 1000) as UTCTimestamp, value: d.v, ...(s.type === 'hist' ? { color: d.v >= 0 ? 'rgba(25,214,142,.7)' : 'rgba(255,77,97,.7)' } : {}) }))
         .filter((p) => Number.isFinite(p.value) && !seen.has(p.time) && (seen.add(p.time), true)).sort((a, b) => a.time - b.time);
       x.setData(pts as any);
       made.push(x);

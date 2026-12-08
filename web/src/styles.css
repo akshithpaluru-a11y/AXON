@@ -580,3 +580,25 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .cmd-code { justify-self: start; }
 .ph .ttl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
 .ph .sp { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* watchlist v2 */
+.wl { container-type: inline-size; }
+.wl table.t td, .wl table.t th { padding-left: 5px; padding-right: 5px; }
+.wl-sym { color: #fff; font-weight: 700; letter-spacing: .02em; }
+.wl-rg { margin-left: 4px; font-size: 8.5px; vertical-align: 1px; }
+.wl td.wl-sp { padding-top: 0; padding-bottom: 0; width: 44px; }
+.wl tr.sel .wl-sym { color: var(--brand); }
+@container (max-width: 285px) { .wl-sprd { display: none; } }
+/* keyboard sheet */
+.sc-back { position: fixed; inset: 0; z-index: 500; background: rgba(2,3,4,.62); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; animation: pageIn .18s var(--ease); }
+.sc { width: min(760px, 92vw); background: rgba(9,11,14,.98); border: 1px solid var(--line2); border-radius: 8px; box-shadow: 0 30px 90px rgba(0,0,0,.8); padding: 16px 20px 20px; animation: cmdPop .2s var(--ease); }
+.sc-h { display: flex; align-items: center; gap: 8px; font: 700 10px var(--mono); letter-spacing: .2em; color: #fff; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.sc-x { margin-left: auto; color: var(--tx3); cursor: pointer; letter-spacing: .1em; }
+.sc-x:hover { color: #fff; }
+.sc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 34px; margin-top: 14px; }
+.sc-t { font: 600 9.5px var(--mono); letter-spacing: .16em; color: var(--brand); text-transform: uppercase; margin-bottom: 6px; }
+.sc-row { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; padding: 4px 0; font: 400 12px var(--sans); color: var(--tx); border-bottom: 1px solid #0d1116; }
+.sc-keys { display: flex; gap: 3px; }
+.sc-k { font: 600 10px var(--mono); color: #fff; background: #11161d; border: 1px solid var(--line3); border-bottom-width: 2px; border-radius: 4px; padding: 1px 6px; min-width: 20px; text-align: center; }
+.sb-help { cursor: pointer; }
+.sb-help:hover { color: #fff; }
+.sb-help b { color: #fff; }
