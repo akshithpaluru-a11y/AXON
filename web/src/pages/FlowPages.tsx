@@ -19,7 +19,7 @@ export function FlowPage() {
       <Card title={`Footprint ${sym(id)} · ${tf}`} right={<>{['15s', '1m', '5m'].map((t) => <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>{t}</button>)}<span className="dim2">bucket {fp?.tick ?? '—'} · coverage from {tUtc(fp?.coverageFrom)}Z</span></>} bodyStyle={{ padding: 0 }}>
         <Footprint fp={fp} />
       </Card>
-      <div style={{ gridRow: 'span 2', minHeight: 0 }}><Tape id={id} /></div>
+      <div style={{ gridRow: 'span 2', minHeight: 0, display: 'flex', flexDirection: 'column' }}><Tape id={id} /></div>
       <Card title="Cumulative volume delta (aggressor-side)" right={<span className="dim2">since {tUtc(cvd?.coverageFrom)}Z · cyan CVD · grey price</span>}>
         {cvd?.series.length ? <MiniChart series={cvdSeries} /> : <div className="empty">No trades recorded yet.</div>}
       </Card>
@@ -73,7 +73,7 @@ export function Tape({ id }: { id: string }) {
   }, [id]);
   const shown = trades.filter((t) => t.price * t.size >= minUsd);
   return (
-    <Card title={`Time & sales ${sym(id)}`} right={<select value={minUsd} onChange={(e) => setMin(Number(e.target.value))}>{[0, 1000, 10000, 50000, 250000].map((v) => <option key={v} value={v}>≥ {usd(v, 0)}</option>)}</select>} bodyStyle={{ padding: 0 }}>
+    <Card style={{ flex: 1 }} title={`Time & sales ${sym(id)}`} right={<select value={minUsd} onChange={(e) => setMin(Number(e.target.value))}>{[0, 1000, 10000, 50000, 250000].map((v) => <option key={v} value={v}>≥ {usd(v, 0)}</option>)}</select>} bodyStyle={{ padding: 0 }}>
       <table className="t" style={{ fontSize: 10.5 }}>
         <thead><tr><th>Time</th><th className="r">Price</th><th className="r">Size</th><th className="r">USD</th></tr></thead>
         <tbody>
