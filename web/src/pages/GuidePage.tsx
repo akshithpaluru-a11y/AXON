@@ -18,7 +18,7 @@ function Section({ n, title, children, wide }: { n: string; title: string; child
 
 const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
   { k: '01', t: 'Live data', d: 'Coinbase, Kraken, Binance.US books, trades and closed candles. Nothing simulated.', c: '#3a8dff', page: 'SYS' },
-  { k: '02', t: 'Strategy signal', d: '6 rule-based strategies check every closed 5m bar. 3 go long (trend pullback, volume breakout, range dip) and 3 go short (downtrend rally, volume breakdown, range fade).', c: '#a78bfa', page: 'ALPHA' },
+  { k: '02', t: 'Strategy signal', d: '6 rule-based setups check every closed 5m bar: 3 go long (trend pullback, volume breakout, range dip) and 3 go short (downtrend rally, volume breakdown, range fade). The same setups also run on 15m and 1h bars, where targets are wider so fees eat less of each trade; a 15m/1h version trades only after it passes a walk-forward test on real history.', c: '#a78bfa', page: 'ALPHA' },
   { k: '03', t: 'Score ≥ 60', d: 'Orchestrator scores each signal on regime fit, volume, spread and volatility. Below 60 → rejected, reason logged.', c: '#ff8f1f', page: 'ALPHA' },
   { k: '04', t: 'Risk gate', d: '20+ deterministic checks: kill switch, drawdown, daily loss, exposure, spread, slippage, cost vs target. One fail = no trade.', c: '#ff4d61', page: 'RISK' },
   { k: '05', t: 'BUY or SHORT (paper)', d: 'Sized so hitting the stop loses {risk} of equity. A short sells first and buys back later, paying a modelled borrow fee. Fills against the real order book with real fees.', c: '#19d68e', page: 'EXEC' },

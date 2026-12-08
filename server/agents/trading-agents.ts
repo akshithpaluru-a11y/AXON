@@ -71,8 +71,8 @@ function recordCandidate(c: { instrument: string; strategy: string; direction: '
 }
 
 export const A03 = register({
-  id: 'A03-quant', name: 'Quant Strategy', role: 'Evaluates approved, versioned strategies on each closed 5m bar (same code path as backtests)',
-  kind: 'deterministic', tools: ['get_bars', 'evaluate_strategy', 'write_signal'], dataSources: ['Coinbase official 5m bars'],
+  id: 'A03-quant', name: 'Quant Strategy', role: 'Evaluates approved, versioned strategies on each closed 5m, 15m and 1h bar (same code path as backtests)',
+  kind: 'deterministic', tools: ['get_bars', 'evaluate_strategy', 'write_signal'], dataSources: ['Coinbase official 5m/15m/1h bars'],
   intervalMs: null, timeoutMs: 10_000, canTrade: false,
 });
 
@@ -106,9 +106,11 @@ export const A07 = register({
 
 let researchCursor = 0;
 const RESEARCH_ASSETS = ['BTC', 'ETH', 'SOL'];
+/** History per timeframe: enough bars (>= 1500) for four walk-forward folds on each. */
+const RESEARCH_DAYS: Record<string, number> = { '5m': 14, '15m': 30, '1h': 120 };
 export const A08 = register({
   id: 'A08-research', name: 'Research & Backtest', role: 'Walk-forward validation in a sandboxed worker; proposes (never applies) parameter changes; labels outcomes',
-  kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'label_outcomes'], dataSources: ['Coinbase 5m history (14d)'],
+  kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'label_outcomes'], dataSources: ['Coinbase history: 5m 14d, 15m 30d, 1h 120d'],
   intervalMs: 10 * 60_000, timeoutMs: 6 * 60_000, canTrade: false,
   async run() {
     const labelled = await A08label();
@@ -118,7 +120,8 @@ export const A08 = register({
     const { a, s } = pairs[researchCursor++ % pairs.length];
     const def = strategyById.get(s.id)!;
     const inst = primaryId(a);
-    const hist = await historyForResearch(inst, def.tf, 14);
+    const days = RESEARCH_DAYS[def.tf] ?? 14;
+    const hist = await historyForResearch(inst, def.tf, days);
     if (hist.length < 1500) return { summary: `labelled ${labelled}; ${a} ${s.id}: only ${hist.length} bars, skipped` };
     const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: s.id, folds: 4 });
     const btId = saveBacktest(s.id, 'walk-forward grid', inst, def.tf, hist, 'walkforward', wf);
@@ -129,7 +132,7 @@ export const A08 = register({
     if (changed && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05) {
       proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Requires human approval; past performance does not guarantee future results.' });
     }
-    remember({ kind: 'computed', source: 'walk-forward', asset: a, agent: 'A08-research', content: `${s.id} on ${a} 5m/14d walk-forward: ${oos.trades} OOS trades, expectancy ${oos.expectancy?.toFixed(2)}, PF ${oos.profitFactor?.toFixed(2)}`, evidence: { backtestId: btId } });
+    remember({ kind: 'computed', source: 'walk-forward', asset: a, agent: 'A08-research', content: `${s.id} on ${a} ${def.tf}/${days}d walk-forward: ${oos.trades} OOS trades, expectancy ${oos.expectancy?.toFixed(2)}, PF ${oos.profitFactor?.toFixed(2)}`, evidence: { backtestId: btId } });
     return { summary: `labelled ${labelled}; ${s.id}/${a}: ${hist.length} bars, ${wf.combosTried} param sets, OOS ${oos.trades} trades, exp ${Number(oos.expectancy).toFixed(2)}${proposal ? `; proposal ${proposal} pending approval` : ''}`, outputs: { backtestId: btId, proposal } };
   },
 });
@@ -223,7 +226,7 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
 
 /** Wire event-driven behaviour. Called once at boot. */
 export function startTradingAgents() {
-  barBus.on('close', ({ asset, tf }) => { if (tf === '5m') void onBarClose(asset, tf).catch((e) => log('error', 'A09', (e as Error).message)); });
+  barBus.on('close', ({ asset, tf }) => { if (tf === '5m' || tf === '15m' || tf === '1h') void onBarClose(asset, tf).catch((e) => log('error', 'A09', (e as Error).message)); });
   paperBus.on('risk', ({ decision, intent }) => {
     void A06.job(`gate ${intent.clientOrderId}`, async () => ({
       summary: `${intent.instrumentId} ${decision.approved ? 'APPROVED' : 'REJECTED'} (${decision.checks.filter((c) => c.pass).length}/${decision.checks.length} checks)${decision.approved ? '' : ': ' + decision.checks.filter((c) => !c.pass).map((c) => c.name).join(', ')}`,

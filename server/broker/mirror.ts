@@ -17,6 +17,7 @@
 import { getDb, audit } from '../core/db';
 import { log, now, uid } from '../core/util';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
+import { entryTtlMs } from '../trading/strategies';
 import {
   AlpacaClient, AlpacaError, PAPER_BASE, MIN_NOTIONAL_USD, alpacaConfigFromEnv, flatSymbol, slashSymbol, floorTo, ceilTo, fmtTo,
   type AlpacaAccount, type AlpacaOrder, type FetchLike,
@@ -268,7 +269,7 @@ export class AlpacaMirror {
     this.setSymbol(symbol, { instrument: o.instrument, state: 'active', cycle_id: cycle, since: now(), note: null });
     const clientId = `axon-e-${uid()}`;
     const row = this.insertRow({ ...base, qty, limit_price: price ?? null, status: 'pending', client_order_id: clientId,
-      expires_at: o.type === 'limit' ? now() + paper.policy.limitEntryTtlMs : null });
+      expires_at: o.type === 'limit' ? now() + entryTtlMs(o.strategy, paper.policy.limitEntryTtlMs) : null });
     const ok = await this.send(row, { symbol, qty: fmtTo(qty, rules.qtyInc), side: 'buy', type: o.type === 'limit' ? 'limit' : 'market', time_in_force: 'gtc',
       ...(price !== undefined ? { limit_price: fmtTo(price, rules.pxInc) } : {}), client_order_id: clientId });
     if (!ok && this.openRows(symbol).length === 0) this.setSymbol(symbol, { state: 'flat', note: 'entry refused by Alpaca' });

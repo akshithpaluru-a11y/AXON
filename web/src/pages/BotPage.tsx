@@ -7,6 +7,8 @@ import { px, pct, usd, cls, qty, dUtc, tUtc, heat, ok, sym, num, legs, fillLeg }
 import { MiniChart } from '../components/MiniChart';
 import { Badge } from '../components/Layout';
 
+const STAGE_ORDER = (stage: string) => (stage === 'paper' ? 0 : stage === 'research' ? 1 : 2);
+
 const dur = (ms: number | null | undefined) => {
   if (!ok(ms)) return '—';
   const m = ms / 60_000;
@@ -129,7 +131,7 @@ export function BotPage() {
         </div></div>
         <table className="t">
           <thead><tr><th>Strategy</th><th>Status</th><th title="adaptive-v1: shrinks 25% after a loss, grows back after a win; never above normal">Bet size</th><th className="r">Trades</th><th className="r">Win</th><th className="r">P&amp;L</th><th className="r">Avg trade</th><th className="r">PF</th><th>Last review</th><th>Watch</th><th></th></tr></thead>
-          <tbody>{d.strategies.map((st: any) => (
+          <tbody>{[...d.strategies].sort((a: any, b: any) => STAGE_ORDER(a.stage) - STAGE_ORDER(b.stage)).map((st: any) => (
             <tr key={st.id}>
               <td><b className="amb">{st.id}</b><span className="dim2">@{st.version}</span></td>
               <td>{st.stage === 'retired' ? <Badge s="rejected">retired</Badge> : st.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s="pending">{st.stage}</Badge>}</td>
@@ -142,7 +144,8 @@ export function BotPage() {
               <td style={{ whiteSpace: 'normal', maxWidth: 200, fontSize: 10.5 }} className={st.atRisk.length ? 'warn' : 'dim2'}>{st.atRisk.length ? st.atRisk.join('; ') : `${st.versionRecord.consecLosses} loss streak · ${st.versionRecord.trades}/${d.review.rules.minTrades} trades to judge`}</td>
               <td className="nowrap">
                 {st.pendingProposals.map((p: any) => <span key={p.id} style={{ marginRight: 6 }} title={JSON.stringify(p.params)}><button onClick={() => void post(`/research/proposals/${p.id}/approve`, { note: 'approved on BOT' }).then(reload)}>apply improvement</button><button onClick={() => void post(`/research/proposals/${p.id}/reject`, { note: 'rejected on BOT' }).then(reload)}>✕</button></span>)}
-                {st.stage === 'retired' ? <button title="Starts a fresh judging window: earlier trades stop counting toward the streak and sample rules (the all-time loss cap still applies)." onClick={() => act(st.id, 'reactivate')}>reactivate</button> : <button className="danger" onClick={() => { if (confirm(`Retire ${st.id}? It stops opening new trades until you reactivate it.`)) act(st.id, 'retire'); }}>retire</button>}
+                {st.stage === 'research' ? <button title="Not yet through the walk-forward test. Trading it now skips that evidence bar." onClick={() => { if (confirm(`Start paper-trading ${st.id}? It has not passed the walk-forward test yet.`)) act(st.id, 'reactivate'); }}>trade it</button>
+                  : st.stage === 'retired' ? <button title="Starts a fresh judging window: earlier trades stop counting toward the streak and sample rules (the all-time loss cap still applies)." onClick={() => act(st.id, 'reactivate')}>reactivate</button> : <button className="danger" onClick={() => { if (confirm(`Retire ${st.id}? It stops opening new trades until you reactivate it.`)) act(st.id, 'retire'); }}>retire</button>}
               </td>
             </tr>))}</tbody>
         </table>

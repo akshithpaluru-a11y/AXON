@@ -26,6 +26,7 @@ import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
 import { EXEC, borrowFee } from './exec-config';
 import { sizeMultiplier } from './adaptive';
+import { entryTtlMs } from './strategies';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
 
 export const PAPER_CONFIG = {
@@ -195,11 +196,12 @@ class PaperEngine {
     this.transition(orderId, 'new', 'approved', 'risk approved');
     if (isLimit) {
       const price = intent.limitPrice!;
+      const ttl = entryTtlMs(intent.strategyId, this.policy.limitEntryTtlMs);
       this.transition(orderId, 'approved', 'submitted', `post-only limit ${intent.side}${intent.side === 'sell' ? ' (short)' : ''} @ ${price}`);
       const w: WorkingOrder = { orderId, kind: 'entry', instrument: intent.instrumentId, side: intent.side, price, qty: decision.qty, filled: 0,
-        queueAhead: this.queueAt(intent.instrumentId, intent.side, price), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: now() + this.policy.limitEntryTtlMs, req };
+        queueAhead: this.queueAt(intent.instrumentId, intent.side, price), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: now() + ttl, req };
       this.working.set(orderId, w);
-      this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown (level not visible): fills only on trade-through' : `queue ahead ${w.queueAhead}`}; expires in ${Math.round(this.policy.limitEntryTtlMs / 1000)}s`);
+      this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown (level not visible): fills only on trade-through' : `queue ahead ${w.queueAhead}`}; expires in ${Math.round(ttl / 1000)}s`);
       paperBus.emit('order', this.order(orderId));
       return { orderId, decision };
     }

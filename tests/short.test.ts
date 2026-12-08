@@ -60,7 +60,7 @@ describe('risk gate: short entries', () => {
 // ---------- strategies ----------
 describe('short strategies', () => {
   test('three short strategies exist, each with its stop above and target below on a signal', () => {
-    const shorts = STRATEGIES.filter((s) => s.direction === 'short');
+    const shorts = STRATEGIES.filter((s) => s.direction === 'short' && s.tf === '5m'); // 15m/1h variants reuse these rules
     expect(shorts.map((s) => s.id).sort()).toEqual(['breakdown_volume', 'mean_reversion_bb_short', 'trend_pullback_short']);
     // a sharp volume breakdown after a quiet range
     const bars: Candle[] = Array.from({ length: 80 }, (_, i) => ({ t: i * 300_000, o: 100, h: 100.3, l: 99.7, c: 100, v: 10 }));

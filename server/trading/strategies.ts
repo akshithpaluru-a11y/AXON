@@ -4,7 +4,7 @@
 // only (sell first, buy back later, with a modelled borrow fee); the Alpaca mirror skips them.
 import type { Candle } from '../../shared/types';
 import { ema, rsi, atr, sma, bollinger } from '../../shared/indicators';
-import type { Timeframe } from '../../shared/timeframes';
+import { tfMs, type Timeframe } from '../../shared/timeframes';
 
 export type Direction = 'long' | 'short';
 
@@ -30,6 +30,8 @@ export interface StrategyDef {
   defaults: Record<string, number>;
   grid: Record<string, number[]>; // research parameter grid
   minBars: number;
+  /** Registry stage when first seeded: 'paper' trades on paper; 'research' is evaluated by A08 only until promoted. */
+  seedStage?: 'paper' | 'research';
   evaluate(bars: Candle[], p: Record<string, number>): StrategySignal | null;
 }
 
@@ -180,5 +182,41 @@ export const STRATEGIES: StrategyDef[] = [
     },
   },
 ];
+
+/**
+ * The same rules on a slower timeframe. Bigger bars mean wider ATR stops and targets, so the fixed round-trip fee
+ * is a much smaller share of the target (the 5m versions lose most signals to the cost_vs_target check).
+ * maxBars is in bars of the new timeframe. Seeded in research until walk-forward evidence promotes them.
+ */
+function onTf(base: StrategyDef, tf: Timeframe, over: { defaults?: Record<string, number>; grid?: Record<string, number[]>; seedStage?: 'paper' | 'research' } = {}): StrategyDef {
+  return {
+    ...base, id: `${base.id}_${tf}`, name: `${base.name} (${tf})`, tf,
+    description: `${base.description} Runs on closed ${tf} bars.`,
+    defaults: { ...base.defaults, ...over.defaults }, grid: { ...base.grid, ...over.grid }, seedStage: over.seedStage ?? 'research',
+  };
+}
+const byId = (id: string) => STRATEGIES.find((s) => s.id === id)!;
+export const HIGHER_TF: StrategyDef[] = [
+  onTf(byId('trend_pullback'), '15m', { defaults: { maxBars: 32 } }),
+  onTf(byId('trend_pullback'), '1h', { defaults: { maxBars: 24 } }),
+  onTf(byId('trend_pullback_short'), '15m', { defaults: { maxBars: 32 } }),
+  onTf(byId('trend_pullback_short'), '1h', { defaults: { maxBars: 24 } }),
+  onTf(byId('breakout_volume'), '15m', { defaults: { lookback: 32, maxBars: 24 }, grid: { lookback: [24, 48] } }),
+  onTf(byId('breakout_volume'), '1h', { defaults: { lookback: 24, volMult: 1.5, maxBars: 24 }, grid: { lookback: [24, 48], volMult: [1.5, 2] } }),
+  onTf(byId('breakdown_volume'), '15m', { defaults: { lookback: 32, maxBars: 24 }, grid: { lookback: [24, 48] } }),
+  onTf(byId('breakdown_volume'), '1h', { defaults: { lookback: 24, volMult: 1.5, maxBars: 24 }, grid: { lookback: [24, 48], volMult: [1.5, 2] } }),
+  onTf(byId('mean_reversion_bb'), '15m', { defaults: { maxBars: 16 } }),
+  onTf(byId('mean_reversion_bb'), '1h', { defaults: { maxBars: 12 } }),
+  onTf(byId('mean_reversion_bb_short'), '15m', { defaults: { maxBars: 16 } }),
+  onTf(byId('mean_reversion_bb_short'), '1h', { defaults: { maxBars: 12 } }),
+];
+STRATEGIES.push(...HIGHER_TF);
 export const strategyById = new Map(STRATEGIES.map((s) => [s.id, s]));
 void L;
+
+/** How long a resting limit entry for this strategy may wait. 5m strategies use the policy TTL (120 s by default);
+ *  15m and 1h strategies wait one bar of their own timeframe, which is what the backtest's limitTtlBars = 1 models. */
+export function entryTtlMs(strategyId: string | null | undefined, policyTtlMs: number): number {
+  const tf = strategyById.get(String(strategyId ?? '').split('@')[0])?.tf;
+  return tf && tf !== '5m' ? Math.max(policyTtlMs, tfMs(tf)) : policyTtlMs;
+}

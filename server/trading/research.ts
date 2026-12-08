@@ -39,7 +39,12 @@ export function seedStrategies() {
   const db = getDb();
   const ins = db.query(`INSERT OR IGNORE INTO strategies (id, version, name, description, params, stage, approved_modes, approved_by, approved_at, regimes, tf, updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
-  for (const s of STRATEGIES) ins.run(s.id, s.version, s.name, s.description, j(s.defaults), 'paper', j(['paper']), 'default-config', now(), j(s.regimes), s.tf, now());
+  // A strategy seeds as paper-approved unless it declares seedStage 'research' (higher-timeframe variants that have not
+  // passed the walk-forward gate yet). INSERT OR IGNORE: a stage the registry already holds is never overwritten here.
+  for (const s of STRATEGIES) {
+    const stage = s.seedStage ?? 'paper';
+    ins.run(s.id, s.version, s.name, s.description, j(s.defaults), stage, j(stage === 'paper' ? ['paper'] : []), stage === 'paper' ? 'default-config' : '', now(), j(s.regimes), s.tf, now());
+  }
 }
 
 export interface StrategyRow { id: string; version: string; name: string; description: string; params: Record<string, number>; stage: string; approved_modes: string[]; approved_by: string; approved_at: number; regimes: string[]; tf: string }

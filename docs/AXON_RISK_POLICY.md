@@ -29,7 +29,7 @@ failure. RISK shows recent decisions and rejection counts by check; ALPHA shows 
 | `maxOrdersPerHour` | 10 | Entry rate limit |
 | `maxCostToTarget` | 35% | Round-trip fees + spread vs distance to target |
 | `leverage` | 1 | No leverage in paper |
-| `limitEntryTtlMs` | 120 000 | A resting limit entry's unfilled remainder is cancelled after this |
+| `limitEntryTtlMs` | 120 000 | A resting limit entry's unfilled remainder is cancelled after this (15m/1h strategies wait one bar of their own timeframe instead) |
 
 ## Checks, in order
 
@@ -99,7 +99,7 @@ reduce exposure. A resting entry counts as holding its instrument and reserves i
 The backtester (LAB and A08 walk-forwards) simulates the configured style by default, with the same fees; LAB can
 run either. Bar data has no queue or prints, so the limit model there is cruder and leans conservative:
 
-- the buy rests at the signal bar's close for one bar (the live entry lives 120 s, less than one 5m bar) and fills
+- the buy rests at the signal bar's close for one bar (the live entry lives 120 s on 5m strategies, less than one bar; on 15m/1h strategies it lives exactly one bar) and fills
   only if that bar trades strictly below it, at the limit price. A touch is not a fill. Unfilled signals are counted
   as missed entries and reported as a fill rate;
 - on the fill bar the stop is checked but the target is not, because the bar's high may have come before the fill;

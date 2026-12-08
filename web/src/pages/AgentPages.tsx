@@ -82,7 +82,7 @@ export function AlphaPage() {
         <table className="t">
           <thead><tr><th>Time</th><th>Instrument</th><th>Strategy</th><th>Regime</th><th className="r">Score</th><th>Status</th><th>Why</th></tr></thead>
           <tbody>
-            {data?.items.length === 0 && <tr><td colSpan={7} className="dim2">No candidates yet. Strategies evaluate every closed 5m bar; candidates appear only when a strategy's conditions are actually met.</td></tr>}
+            {data?.items.length === 0 && <tr><td colSpan={7} className="dim2">No candidates yet. Strategies evaluate every closed bar of their timeframe (5m, 15m or 1h); candidates appear only when a strategy's conditions are actually met.</td></tr>}
             {data?.items.map((c: any) => (
               <tr key={c.id} onClick={() => { setOpen(c); select(c.instrument); }} style={{ cursor: 'pointer' }} className={open?.id === c.id ? 'sel' : ''}>
                 <td>{tUtc(c.ts)}</td><td className="amb">{sym(c.instrument)}</td><td>{c.strategy}</td><td className="dim">{c.regime ?? '—'}</td>

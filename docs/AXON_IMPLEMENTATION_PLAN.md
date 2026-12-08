@@ -59,7 +59,7 @@
 |---|---|---|---|
 | A01 market | 30s | Price action, breadth, correlations, regimes, scanner | no |
 | A02 news | 2 min | RSS ingest, sanitize, dedupe, cluster, tag, classify | no |
-| A03 quant | each closed 5m bar | Evaluates approved strategies | no |
+| A03 quant | each closed 5m, 15m and 1h bar | Evaluates approved strategies | no |
 | A04 technical | 60s | Multi-timeframe structure, support/resistance | no |
 | A05 on-chain | — | **Blocked**: no on-chain provider configured | no |
 | A06 risk | event + 30s | Pre-trade gate decisions and portfolio monitor | gate only |
