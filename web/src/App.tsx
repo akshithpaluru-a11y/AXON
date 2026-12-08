@@ -11,6 +11,7 @@ import { Palette } from './components/Palette';
 import { Splitter, useLayout } from './components/Layout';
 import { ago } from './lib/fmt';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { Toasts } from './components/Toasts';
 
 const Pages = lazy(() => import('./pages/Pages'));
 
@@ -79,6 +80,7 @@ function Terminal() {
       </div>
       <StatusBar />
       {palette && <Palette onClose={() => setPalette(false)} />}
+      <Toasts />
     </div>
   );
 }

@@ -378,7 +378,9 @@ class PaperEngine {
       this.lastExitAt.set(p.instrument, now());
       for (const w of [...this.working.values()]) if (w.positionId === p.id) this.cancelWorking(w, `position closed (${reason})`);
       this.persistAccount();
-      paperBus.emit('position', { ...p, status: 'closed', exit_reason: reason });
+      const fin = db.query('SELECT realized_pnl, exit_price, closed_at FROM positions WHERE id=?').get(p.id) as { realized_pnl: number; exit_price: number; closed_at: number } | null;
+      const closedEvent = { ...p, status: 'closed', exit_reason: reason, exit_price: fin?.exit_price ?? price, realized_pnl: fin?.realized_pnl ?? pnl, closed_at: fin?.closed_at ?? now() };
+      paperBus.emit('position', closedEvent as typeof p);
       audit('paper-engine', 'exit_filled', { positionId: p.id, reason, price, pnl });
       return true;
     }

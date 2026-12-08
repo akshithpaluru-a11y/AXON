@@ -11,7 +11,7 @@ import { log, now } from '../core/util';
 import { tradeStats } from '../../shared/stats';
 import { hub } from '../market/hub';
 import { historyForResearch } from '../market/candles';
-import { paperBus, PAPER_CONFIG } from './paper';
+import { paper, paperBus, PAPER_CONFIG } from './paper';
 import { strategyById } from './strategies';
 import { listStrategies, setStrategyStage, runResearch, saveBacktest, createProposal, decideProposal } from './research';
 import { adaptAfterTrade, seedSizesFromHistory } from './adaptive';
@@ -34,6 +34,9 @@ export interface Review {
   size?: { before: number; after: number };
   backfill?: boolean;
 }
+
+/** The loss cap scales with position risk, so a bigger risk setting doesn't retire a strategy on its first stop-out. */
+export const lossCapPct = () => Math.max(REVIEW_RULES.maxLossPct, 4 * (paper.policy?.riskPerTradePct ?? 0));
 
 const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toFixed(2)}`;
 
@@ -64,8 +67,8 @@ export function scoreRecord(strategyId: string, version: string, upTo = Infinity
   for (let i = cur.length - 1; i >= 0 && cur[i].realized_pnl < 0; i--) consec++;
   const allTimePnl = all.reduce((a, p) => a + p.realized_pnl, 0);
   const reasons: string[] = [];
-  const capUsd = REVIEW_RULES.maxLossPct * PAPER_CONFIG.startingCash;
-  if (allTimePnl < -capUsd) reasons.push(`all-time paper loss $${(-allTimePnl).toFixed(2)} exceeds the ${(REVIEW_RULES.maxLossPct * 100).toFixed(0)}% cap ($${capUsd.toFixed(0)})`);
+  const cap = lossCapPct(), capUsd = cap * PAPER_CONFIG.startingCash;
+  if (allTimePnl < -capUsd) reasons.push(`all-time paper loss $${(-allTimePnl).toFixed(2)} exceeds the ${+(cap * 100).toFixed(1)}% cap ($${capUsd.toFixed(0)})`);
   if (consec >= REVIEW_RULES.maxConsecLosses) reasons.push(`${consec} losses in a row`);
   if (st.trades >= REVIEW_RULES.minTrades && st.expectancy < 0 && !(st.profitFactor >= REVIEW_RULES.maxProfitFactor))
     reasons.push(`${st.trades} trades on v${version}: expectancy ${money(st.expectancy)}/trade, profit factor ${Number.isFinite(st.profitFactor) ? st.profitFactor.toFixed(2) : '0'} (< ${REVIEW_RULES.maxProfitFactor})`);

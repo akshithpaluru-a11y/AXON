@@ -93,6 +93,17 @@ describe('startup check and reactivation', () => {
     expect(startupCheck()).toEqual([]);
     expect(stage(TP)).toBe('paper');
   });
+  test('at 2% risk per trade the loss cap widens to four stop-outs (8%)', async () => {
+    const { paper } = await import('../server/trading/paper');
+    const before = paper.policy;
+    paper.policy = { ...before, riskPerTradePct: 0.02 };
+    try {
+      closed(S, -2500);
+      expect(scoreRecord(TP, V).retire).toBe(false);
+      closed(S, 40); closed(S, -3000); closed(S, -3000);
+      expect(scoreRecord(TP, V).reasons.join(' ')).toContain('8% cap');
+    } finally { paper.policy = before; }
+  });
   test('the all-time loss cap still applies after reactivation', () => {
     closed(S, -2500);
     setStrategyStage(TP, 'paper', 'operator');

@@ -60,6 +60,8 @@ export function BotPage() {
         </div>
       </div>
 
+      <Readiness d={d} />
+
       <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 6, height: 210, flex: 'none' }}>
         <div className="panel"><div className="ph"><span className="ttl">Every trade</span><div className="sp"><span className="legend-chip"><i style={{ background: '#13e08a' }} />trade % (left)</span><span className="legend-chip"><i style={{ background: '#ffa21a' }} />cumulative account % (right)</span></div></div>
           <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{tradeSeries.length ? <MiniChart series={tradeSeries} percent pctDigits={2} /> : <div className="empty">No closed trades yet. The bot only trades when a strategy signal passes scoring and every risk check.</div>}</div></div>
@@ -128,7 +130,7 @@ export function BotPage() {
             </tr>))}</tbody>
         </table>
         <div className="note" style={{ padding: '4px 8px' }}>
-          After every closed trade the strategy adapts. <b className="amb">Bet size</b> moves every trade: 25% smaller after a loss, 25% bigger after a win, never above the normal size or below 25%. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.rules.maxLossPct, 0, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.
+          After every closed trade the strategy adapts. <b className="amb">Bet size</b> moves every trade: 25% smaller after a loss, 25% bigger after a win, never above the normal size or below 25%. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.lossCapPct ?? d.review.rules.maxLossPct, 1, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.
           Otherwise it runs a fresh walk-forward on that coin; <b className="blue">Improve</b> only if new parameters clear the bar out of sample ({d.review.rules.oosMinTrades}+ trades, positive expectancy, PF over {d.review.rules.oosMinPf}). One trade alone never changes a strategy: that would be fitting to noise.
         </div>
       </div>
@@ -146,6 +148,38 @@ export function BotPage() {
               <td className={f.liquidity === 'maker' ? 'blue' : 'dim'}>{f.liquidity ?? '—'}</td><td className="dim">{f.intent} · {f.type === 'limit' ? 'LMT' : 'MKT'}</td><td className="dim2">{f.strategy ?? '—'}</td>
             </tr>))}</tbody>
         </table>
+      </div>
+    </div>
+  );
+}
+
+/** The bar the paper bot has to clear before real money is even worth discussing. Live trading is not built. */
+function Readiness({ d }: { d: any }) {
+  const s = d.stats;
+  const first = d.trades.length ? Math.min(...d.trades.map((t: any) => t.opened)) : null;
+  const days = first ? (Date.now() - first) / 86_400_000 : 0;
+  const pf = Number.isFinite(s.profitFactor) ? s.profitFactor : s.trades && s.losses === 0 ? Infinity : 0;
+  const rows = [
+    { k: 'Closed trades', need: '100+', v: s.trades, prog: Math.min(1, s.trades / 100), ok: s.trades >= 100, show: `${s.trades}` },
+    { k: 'Profit after fees', need: '> $0', v: d.realized, prog: d.realized > 0 ? 1 : 0, ok: d.realized > 0, show: usd(d.realized) },
+    { k: 'Profit factor', need: '1.3+', v: pf, prog: Math.min(1, (pf || 0) / 1.3), ok: pf >= 1.3, show: Number.isFinite(pf) ? num(pf, 2) : '∞' },
+    { k: 'Max drawdown', need: '≤ 10%', v: d.maxDrawdown, prog: d.maxDrawdown == null ? 0 : d.maxDrawdown <= 0.1 ? 1 : 0.1 / d.maxDrawdown, ok: d.maxDrawdown != null && d.maxDrawdown <= 0.1, show: d.maxDrawdown == null ? '—' : pct(d.maxDrawdown, 1, false) },
+    { k: 'Days of trading', need: '30+', v: days, prog: Math.min(1, days / 30), ok: days >= 30, show: days.toFixed(1) },
+  ];
+  const met = rows.filter((r) => r.ok).length;
+  const ready = met === rows.length;
+  return (
+    <div className="panel" style={{ flex: 'none' }}>
+      <div className="ph"><span className="ttl">Ready for real money?</span><div className="sp"><span className="dim2">live trading stays off (it isn't built) until every box is green and you ask for it</span></div></div>
+      <div className="ready">
+        <div className={`ready-verdict ${ready ? 'up' : 'dn'}`}><div className="big-num" style={{ fontSize: 24 }}>{ready ? 'READY' : 'NOT YET'}</div><div className="dim2">{met}/{rows.length} met</div></div>
+        {rows.map((r) => (
+          <div key={r.k} className="ready-row">
+            <div className="k-lbl">{r.k} <span className="dim2" style={{ textTransform: 'none' }}>need {r.need}</span></div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}><b className={r.ok ? 'up' : ''} style={{ fontSize: 15, color: r.ok ? undefined : '#fff' }}>{r.show}</b><span className={r.ok ? 'up' : 'dn'}>{r.ok ? '✓' : '✗'}</span></div>
+            <div className="pbar"><i style={{ width: `${Math.round(Math.max(0, Math.min(1, r.prog)) * 100)}%`, background: r.ok ? undefined : 'linear-gradient(90deg,#8a5a00,#ffa21a)' }} /></div>
+          </div>
+        ))}
       </div>
     </div>
   );

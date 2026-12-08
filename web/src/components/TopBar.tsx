@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react';
 import { useStore, usePoll, select, goto } from '../lib/store';
 
 const EMPTY: any[] = [];
-import { px, pct, usd, cls, num, ok } from '../lib/fmt';
+import { px, pct, usd, cls, num, ok, ago } from '../lib/fmt';
+import { MiniFace, soundOn, chime } from './Toasts';
 
 function Tape() {
   const assets = useStore((s) => s.instruments?.assets) ?? EMPTY;
@@ -55,11 +56,33 @@ export function TopBar() {
       <Tape />
       <div className="tb-right">
         {killed && <div className="tb-item" style={{ background: 'var(--crit)', color: '#000', fontWeight: 800 }}>KILL SWITCH</div>}
+        <BotPulse />
         <div className="tb-item" style={{ cursor: 'pointer' }} onClick={() => goto('BOT')} title="Paper account return since start · click for bot performance"><span className="b paper">PAPER</span><span className={cls(ret)} style={{ fontWeight: 800 }}>{pct(ret)}</span></div>
         <div className="tb-item" title={health.map((h: any) => `${h.source}: ${h.status}`).join('\n')}><span className={`dot ${ws ? (bad.length ? 'stale' : 'live') : 'offline'}`} /> FEEDS {live}/{health.length}</div>
         <div className="tb-item" title={llm ? (llm.status === 'ready' ? `LLM brief synthesis: ${llm.model}. Agents remain deterministic.` : llm.reason) : 'unknown'}><span className="k">AI</span><span className={llm?.status === 'ready' ? 'up' : 'dim'}>{llm?.status === 'ready' ? 'LLM+DET' : 'DET'}</span></div>
         <div className="tb-item amb" style={{ fontWeight: 800 }}>{new Date(now).toISOString().slice(11, 19)} UTC</div>
       </div>
+    </div>
+  );
+}
+
+
+/** Bot heartbeat: is the bot actually checking bars right now, how many strategies are live, open position. Click → TRADES. */
+function BotPulse() {
+  const tick = useStore((x) => x.ordersTick);
+  const { data: a } = usePoll<any>('/bot/activity?limit=1', 15_000, [tick]);
+  const [snd, setSnd] = useState(soundOn());
+  const fresh = !!a?.lastEval && Date.now() - a.lastEval < 10 * 60_000;
+  const live = a?.strategiesLive?.length ?? 0;
+  const toggle = (e: React.MouseEvent) => { e.stopPropagation(); const on = !snd; localStorage.setItem('axon.sound', on ? '1' : '0'); setSnd(on); if (on) chime('buy'); };
+  return (
+    <div className="tb-item bot-pulse" onClick={() => goto('TRADES')}
+      title={a ? `Bot: ${live} live strateg${live === 1 ? 'y' : 'ies'} · ${a.barsEvaluated} closed bars checked since start${a.lastEval ? ` · last check ${ago(a.lastEval)} ago (${a.lastEvalAsset})` : ''} · click for Bot Trades Visual` : 'bot status'}>
+      <MiniFace mood={fresh ? 'up' : 'flat'} size={18} />
+      <span className="k">BOT</span>
+      <span className={`dot ${fresh ? 'live' : 'stale'}`} />
+      <span className={fresh ? 'up' : 'dim'}>{a ? (fresh ? `${live} live · ${ago(a.lastEval)}` : live ? `${live} live · waiting for a bar` : 'no live strategies') : '…'}</span>
+      <span className="bot-snd" onClick={toggle} title={snd ? 'trade sounds on (click to mute)' : 'trade sounds off (click to turn on)'}>{snd ? '🔔' : '🔕'}</span>
     </div>
   );
 }

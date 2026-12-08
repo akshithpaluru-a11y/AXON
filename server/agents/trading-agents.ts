@@ -144,6 +144,8 @@ export const A09 = register({
 
 /** One closed bar → evaluate every paper-approved strategy for that timeframe → score → route. */
 const lastEvaluated = new Map<string, number>(); // `${asset}|${tf}` -> bar time already evaluated
+/** Heartbeat for the UI: when strategies last checked a closed bar, and how many bars since boot. */
+export const evalStats = { lastAt: 0, bars: 0, lastAsset: '' };
 
 async function onBarClose(asset: string, tf: string) {
   const barT = bars(asset, tf as any).at(-1)?.t;
@@ -151,6 +153,7 @@ async function onBarClose(asset: string, tf: string) {
   lastEvaluated.set(`${asset}|${tf}`, barT);
   const approved = listStrategies().filter((s) => paperApproved(s) && s.tf === tf && (A03.cfg.permittedStrategies?.includes(s.id) ?? true));
   if (!approved.length || !A03.cfg.assets.includes(asset)) return;
+  evalStats.lastAt = now(); evalStats.bars++; evalStats.lastAsset = asset;
   const signals: { s: (typeof approved)[number]; sig: StrategySignal }[] = [];
   await A03.job(`evaluate ${asset} ${tf} close`, async () => {
     const window = bars(asset, tf as any).slice(-WINDOW);

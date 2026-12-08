@@ -21,7 +21,7 @@ const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
   { k: '02', t: 'Strategy signal', d: '3 rule-based strategies check every closed 5m bar: trend pullback, volume breakout, range mean-reversion.', c: '#a78bfa', page: 'ALPHA' },
   { k: '03', t: 'Score ≥ 60', d: 'Orchestrator scores each signal on regime fit, volume, spread and volatility. Below 60 → rejected, reason logged.', c: '#ffa21a', page: 'ALPHA' },
   { k: '04', t: 'Risk gate', d: '20+ deterministic checks: kill switch, drawdown, daily loss, exposure, spread, slippage, cost vs target. One fail = no trade.', c: '#ff3d55', page: 'RISK' },
-  { k: '05', t: 'BUY (paper)', d: 'Sized so hitting the stop loses 0.5% of equity. Fills against the real order book with real fees.', c: '#13e08a', page: 'EXEC' },
+  { k: '05', t: 'BUY (paper)', d: 'Sized so hitting the stop loses {risk} of equity. Fills against the real order book with real fees.', c: '#13e08a', page: 'EXEC' },
   { k: '06', t: 'SELL', d: 'Exits on take-profit, stop-loss or the time limit. Or you close it.', c: '#13e08a', page: 'BOT' },
   { k: '07', t: 'Review', d: 'After every sell the strategy is re-scored: KEEP, IMPROVE (new parameters) or RETIRE.', c: '#ffd60a', page: 'BOT' },
 ];
@@ -29,6 +29,7 @@ const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
 export function GuidePage() {
   const { data: bot } = usePoll<any>('/bot/summary', 30_000);
   const rules = bot?.review?.rules;
+  const pol = bot?.policy;
   return (
     <div className="page guide">
       <div className="guide-hero">
@@ -54,7 +55,7 @@ export function GuidePage() {
               <div className="guide-step" style={{ borderTopColor: s.c }} onClick={() => goto(s.page)}>
                 <div className="guide-step-k" style={{ color: s.c }}>{s.k}</div>
                 <div className="guide-step-t">{s.t}</div>
-                <div className="guide-step-d">{s.d}</div>
+                <div className="guide-step-d">{s.d.replace('{risk}', pct(pol?.riskPerTradePct ?? 0.005, 1, false))}</div>
                 <div className="guide-step-p">{s.page} ›</div>
               </div>
               {i < STEPS.length - 1 && <div className="guide-arrow">›</div>}
@@ -88,7 +89,7 @@ export function GuidePage() {
               ({rules?.oosMinTrades ?? 20}+ out-of-sample trades, profit factor over {rules?.oosMinPf ?? 1.1}). You approve it on BOT, or switch on auto-apply.</div>
             <div><span className="b rejected">RETIRE</span> The strategy stops opening trades if any of these is true:
               <ul>
-                <li>it has lost more than {pct(rules?.maxLossPct ?? 0.02, 0, false)} of the starting account in total</li>
+                <li>it has lost more than {pct(bot?.review?.lossCapPct ?? rules?.maxLossPct ?? 0.02, 1, false)} of the starting account in total</li>
                 <li>{rules?.maxConsecLosses ?? 5} losing trades in a row</li>
                 <li>after {rules?.minTrades ?? 5}+ trades it loses on average and its profit factor is under {rules?.maxProfitFactor ?? 0.8}</li>
               </ul>
@@ -129,7 +130,9 @@ export function GuidePage() {
             <li><b>Flatten</b>: closes every open position at market.</li>
             <li><b>Retire / reactivate</b> a strategy on BOT.</li>
             <li>Risk limits live on RISK. Changing one needs a written reason and is versioned in the audit log.</li>
-            <li>Default limits: 0.5% of equity at risk per trade, max 5 positions, no new entries after a 2% daily loss or 8% drawdown.</li>
+            <li>Current limits{pol?.version ? ` (policy v${pol.version})` : ''}: {pct(pol?.riskPerTradePct ?? 0.005, 1, false)} of equity at risk per trade,
+              up to {pct(pol?.maxPositionPct ?? 0.15, 0, false)} of the account in one position, max {pol?.maxOpenPositions ?? 5} positions,
+              no new entries after a {pct(pol?.maxDailyLossPct ?? 0.02, 0, false)} daily loss or {pct(pol?.maxDrawdownPct ?? 0.08, 0, false)} drawdown.</li>
           </ul>
         </Section>
 

@@ -77,6 +77,7 @@ export function TradesPage() {
           <div className="dim">{closedHere.length} closed trade{closedHere.length === 1 ? '' : 's'} · {wins} won · <span className={cls(pnlHere)} style={{ fontWeight: 700 }}>{usd(pnlHere)}</span>{focus && <> · <a onClick={() => setFocus(null)} style={{ cursor: 'pointer' }} className="amb">show all</a></>}</div>
         </div>
         <TradeChart id={id} tf={tf} trades={marks} focus={focus} />
+        {focus && <TradeExplain id={focus} onClose={() => setFocus(null)} />}
       </div>
 
       <div className="tvis-side">
@@ -107,6 +108,59 @@ export function TradesPage() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+
+const VERDICT_CLS: Record<string, string> = { keep: 'idle', improve: 'running', retire: 'rejected' };
+const dur = (ms: number) => { const m = ms / 60_000; return m < 60 ? `${m.toFixed(0)}m` : `${(m / 60).toFixed(1)}h`; };
+const fnum = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(2) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(4));
+
+/** Everything recorded about one trade: why it bought, the plan, how it went, why it sold, what the review did. */
+function TradeExplain({ id, onClose }: { id: string; onClose: () => void }) {
+  const { data: t, err: error } = usePoll<any>(`/bot/trade/${encodeURIComponent(id)}`, 15_000, [id]);
+  if (error) return <div className="explain"><div className="dim2">could not load trade: {String(error)}</div></div>;
+  if (!t) return <div className="explain"><div className="dim2">loading…</div></div>;
+  const w = t.why ?? {};
+  const open = t.status !== 'closed';
+  return (
+    <div className="explain" onClick={(e) => e.stopPropagation()}>
+      <div className="explain-h">
+        <span className="amb" style={{ fontWeight: 900, letterSpacing: '.06em' }}>WHY IT BOUGHT {t.asset}</span>
+        <span className="dim2">{t.strategyName} · {dUtc(t.opened)}Z</span>
+        <span className="explain-x" onClick={onClose} title="close">✕</span>
+      </div>
+      {w.rationale && <div className="explain-why">“{w.rationale}”</div>}
+      <div className="explain-grid">
+        <div>
+          <div className="k-lbl">Score</div>
+          <div><span className="big-num" style={{ fontSize: 22 }}>{w.score ?? '—'}</span> <span className="dim2">/ {w.threshold} needed</span></div>
+          <div className="explain-chips">{(w.parts ?? []).map((p: any, i: number) => <span key={i} className={p.delta >= 0 ? 'up' : 'dn'}>{p.delta >= 0 ? '+' : ''}{p.delta} {String(p.rule).replace(/_/g, ' ')}</span>)}</div>
+        </div>
+        <div>
+          <div className="k-lbl">Signal facts</div>
+          <div className="explain-facts">{(w.facts ?? []).map((f: any, i: number) => <span key={i}><span className="dim2">{f.fact}</span> <b>{typeof f.value === 'number' ? fnum(f.value) : String(f.value)}</b></span>)}{!(w.facts ?? []).length && <span className="dim2">none recorded</span>}</div>
+        </div>
+        <div>
+          <div className="k-lbl">Risk gate</div>
+          {w.risk ? <div><b className={w.risk.approved ? 'up' : 'dn'}>{w.risk.passed}/{w.risk.total} checks passed</b> <span className="dim2">policy v{w.risk.policyVersion}</span>
+            {(w.risk.notable ?? []).map((c: any) => <div key={c.name} className="dim ell" style={{ fontSize: 10.5 }} title={c.detail}>{c.name.replace(/_/g, ' ')}: {c.detail}</div>)}</div> : <span className="dim2">not recorded</span>}
+        </div>
+        <div>
+          <div className="k-lbl">The plan</div>
+          <div style={{ fontSize: 11 }}>{w.orderType === 'limit' ? 'limit' : 'market'} buy @ <b style={{ color: '#fff' }}>{px(t.entry)}</b></div>
+          <div style={{ fontSize: 11 }}><span className="dn">stop {px(t.stop)}</span> · <span className="up">target {px(t.target)}</span></div>
+          {t.timeStopAt && <div className="dim" style={{ fontSize: 10.5 }}>sell anyway after {dur(t.timeStopAt - t.opened)}</div>}
+        </div>
+      </div>
+      <div className="explain-out">
+        {open ? <span><span className="tvis-live">HOLDING</span> <span className="dim">best so far {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))}</span></span> : <>
+          <span className="b sell">SELL</span> @ <b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim">{String(t.exitReason).replace(/_/g, ' ')} after {dur(t.closed - t.opened)}</span>
+          <span className="hc" style={heat(t.ret, 0.01)}>{pct(t.ret)}</span> <b className={cls(t.pnl)}>{usd(t.pnl)}</b>
+          <span className="dim2">best during trade {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))} · fees {usd(t.fees)}</span></>}
+      </div>
+      {t.review && <div className="explain-rev"><span className={`b ${VERDICT_CLS[t.review.verdict]}`}>{t.review.verdict.toUpperCase()}</span> <span className="dim">{t.review.reasons.filter((x: string) => !x.startsWith('reviewed after the fact')).join('; ')}</span></div>}
     </div>
   );
 }

@@ -5,10 +5,10 @@ import { now } from '../core/util';
 import { tradeStats, maxDrawdown } from '../../shared/stats';
 import { paper, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, listProposals, setStrategyStage } from '../trading/research';
-import { reviews, autoApply, setAutoApply, scoreRecord, REVIEW_RULES, REVIEW_VERSION } from '../trading/review';
+import { reviews, autoApply, setAutoApply, scoreRecord, lossCapPct, REVIEW_RULES, REVIEW_VERSION } from '../trading/review';
 import { sizeMultiplier, ADAPTIVE_RULES, ADAPTIVE_VERSION } from '../trading/adaptive';
 import { STRATEGIES } from '../trading/strategies';
-import { SCORE_THRESHOLD } from '../agents/trading-agents';
+import { SCORE_THRESHOLD, evalStats } from '../agents/trading-agents';
 import { ASSETS } from '../core/registry';
 
 const ACTOR = 'operator';
@@ -55,7 +55,8 @@ get('/bot/summary', () => {
     stats: { ...st, avgRet: rets.length ? rets.reduce((a, b) => a + b, 0) / rets.length : null, best: rets.length ? Math.max(...rets) : null, worst: rets.length ? Math.min(...rets) : null },
     equityCurve: eqRows.filter((_, i) => i % Math.max(1, Math.floor(eqRows.length / 600)) === 0),
     trades, open, fills, strategies,
-    review: { version: REVIEW_VERSION, rules: REVIEW_RULES, autoApply: autoApply() },
+    review: { version: REVIEW_VERSION, rules: REVIEW_RULES, autoApply: autoApply(), lossCapPct: lossCapPct() },
+    policy: { version: paper.policyVersion, riskPerTradePct: paper.policy.riskPerTradePct, maxPositionPct: paper.policy.maxPositionPct, maxGrossExposurePct: paper.policy.maxGrossExposurePct, maxDrawdownPct: paper.policy.maxDrawdownPct, maxDailyLossPct: paper.policy.maxDailyLossPct, maxOpenPositions: paper.policy.maxOpenPositions },
     adaptive: { version: ADAPTIVE_VERSION, rules: ADAPTIVE_RULES },
   };
 });
@@ -108,6 +109,37 @@ get('/bot/activity', (_r, _p, url) => {
   ev.sort((x, y) => y.ts - x.ts);
   const lastScan = cands[0]?.ts ?? null;
   const live = listStrategies().filter((s) => s.stage === 'paper').map((s) => s.id);
-  return { asOf: now(), watching: ASSETS.length, strategiesLive: live, lastScan, events: ev.slice(0, n) };
+  return { asOf: now(), watching: ASSETS.length, strategiesLive: live, lastScan, lastEval: evalStats.lastAt || null, barsEvaluated: evalStats.bars, lastEvalAsset: evalStats.lastAsset || null, events: ev.slice(0, n) };
+});
+
+// One trade, explained: why it bought (signal facts, score breakdown, risk checks), how it went, why it sold, and what
+// the review did afterwards. All of it is read back from what was recorded at the time.
+get('/bot/trade/:id', (_r, p) => {
+  const db = getDb();
+  const pos = db.query('SELECT * FROM positions WHERE id=?').get(p.id) as any;
+  if (!pos) throw new ApiError(404, 'unknown position');
+  const entry = pos.entry_order_id ? db.query('SELECT * FROM orders WHERE id=?').get(pos.entry_order_id) as any : null;
+  const exit = pos.exit_order_id ? db.query('SELECT * FROM orders WHERE id=?').get(pos.exit_order_id) as any : null;
+  const cand = entry ? db.query('SELECT ts, score, status, regime, reasons FROM candidates WHERE order_id=?').get(entry.id) as any : null;
+  const risk = entry ? db.query('SELECT ts, approved, checks, policy_version FROM risk_decisions WHERE client_order_id=? ORDER BY ts LIMIT 1').get(entry.client_order_id) as any : null;
+  const ev = pj<any>(entry?.evidence, {});
+  const checks = pj<any[]>(risk?.checks, []);
+  const notional = (entry?.avg_price ?? pos.entry_price) * (entry?.filled_qty ?? pos.qty);
+  return {
+    id: pos.id, asset: pos.asset, instrument: pos.instrument, strategy: pos.strategy, strategyName: sname(pos.strategy), status: pos.status,
+    opened: pos.opened_at, closed: pos.closed_at, qty: pos.qty, entry: pos.entry_price, exit: pos.exit_price, stop: pos.stop, target: pos.take_profit, timeStopAt: pos.time_stop_at,
+    pnl: pos.realized_pnl, fees: pos.fees, ret: pos.status === 'closed' && notional > 0 ? pos.realized_pnl / notional : null, mfe: pos.mfe, mae: pos.mae, exitReason: pos.exit_reason,
+    why: {
+      rationale: entry?.rationale ?? pj<any>(pos.meta, {})?.rationale ?? null,
+      invalidation: entry?.invalidation ?? null,
+      facts: Array.isArray(ev.signal) ? ev.signal : [],
+      score: cand?.score ?? null, threshold: SCORE_THRESHOLD, parts: Array.isArray(ev.parts) ? ev.parts : pj<any>(cand?.reasons, {})?.parts ?? [], regime: cand?.regime ?? null,
+      risk: risk ? { approved: !!risk.approved, policyVersion: risk.policy_version, passed: checks.filter((c) => c.pass).length, total: checks.length,
+        notable: checks.filter((c) => ['spread', 'slippage', 'cost_vs_target', 'adaptive_size', 'gross_exposure', 'book_participation'].includes(c.name)).map((c) => ({ name: c.name, detail: c.detail })) } : null,
+      orderType: entry?.type ?? null, limitPrice: entry?.limit_price ?? null, refPrice: entry?.ref_price ?? null, slippageBps: entry?.slippage_bps ?? null,
+    },
+    exitOrder: exit ? { type: exit.type, avg: exit.avg_price, slippageBps: exit.slippage_bps } : null,
+    review: reviews(2000).find((r) => r.positionId === pos.id) ?? null,
+  };
 });
 void pj;
