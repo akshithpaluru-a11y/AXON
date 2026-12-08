@@ -19,14 +19,14 @@ import { remember } from './memory';
 import { A08label } from './intel-agents';
 import { tfMs } from '../../shared/timeframes';
 
-export const SCORING_VERSION = 'orch-v1';
+export const SCORING_VERSION = 'orch-v2';
 export const SCORE_THRESHOLD = 60;
 export const SCORING_RULES = [
   'base 50',
   '+15 strategy regime matches current trend regime; otherwise REJECT (regime_mismatch)',
-  '+10 multi-timeframe trend aligned up (5m/15m/1h); -15 aligned down',
-  '-15 high-impact negative news for the asset in the last 2h',
-  '+5 book imbalance within 50 bps > +0.2; -5 if < -0.2',
+  '+10 multi-timeframe trend aligned with the trade (up for longs, down for shorts); -15 aligned against it',
+  '-15 high-impact news against the trade in the last 2h (negative for longs, positive for shorts)',
+  '+5 book imbalance within 50 bps leaning with the trade (> +0.2 bids for longs, < -0.2 for shorts); -5 leaning against',
   '-10 spread > 8 bps',
   '+5 5m volume z-score > 2',
   '-10 any venue deviates > 25 bps from cross-venue median',
@@ -36,7 +36,8 @@ export const SCORING_RULES = [
 
 interface Scored { score: number; parts: { rule: string; delta: number }[]; reject: string | null }
 
-export function scoreSignal(asset: string, s: { regimes: string[] }): Scored {
+export function scoreSignal(asset: string, s: { regimes: string[] }, direction: 'long' | 'short' = 'long'): Scored {
+  const short = direction === 'short';
   const parts: Scored['parts'] = [{ rule: 'base', delta: 50 }];
   const f = shared.features.get(asset) ?? computeFeatures(asset);
   const r = shared.regimes.get(asset);
@@ -44,13 +45,15 @@ export function scoreSignal(asset: string, s: { regimes: string[] }): Scored {
   if (!r || !s.regimes.includes(r.trend)) return { score: 0, parts, reject: `regime_mismatch: ${r?.trend ?? 'unknown'} not in [${s.regimes.join(', ')}]` };
   parts.push({ rule: `regime ${r.trend}`, delta: 15 });
   const tv = shared.tech.get(asset);
-  if (tv?.aligned === 'up') parts.push({ rule: 'MTF aligned up', delta: 10 });
-  else if (tv?.aligned === 'down') parts.push({ rule: 'MTF aligned down', delta: -15 });
-  const bad = recentNews(50, asset).filter((n) => n.impact === 'high' && n.sentiment < -0.2 && n.published_at > now() - 2 * 3600_000);
-  if (bad.length) parts.push({ rule: `negative high-impact news: ${bad[0].title.slice(0, 80)}`, delta: -15 });
+  const withTrend = short ? 'down' : 'up', against = short ? 'up' : 'down';
+  if (tv?.aligned === withTrend) parts.push({ rule: `MTF aligned ${withTrend}`, delta: 10 });
+  else if (tv?.aligned === against) parts.push({ rule: `MTF aligned ${against} (against the ${direction})`, delta: -15 });
+  const bad = recentNews(50, asset).filter((n) => n.impact === 'high' && (short ? n.sentiment > 0.2 : n.sentiment < -0.2) && n.published_at > now() - 2 * 3600_000);
+  if (bad.length) parts.push({ rule: `${short ? 'positive' : 'negative'} high-impact news: ${bad[0].title.slice(0, 80)}`, delta: -15 });
   if (f.imbalance50 !== null) {
-    if (f.imbalance50 > 0.2) parts.push({ rule: `bid imbalance ${f.imbalance50.toFixed(2)}`, delta: 5 });
-    else if (f.imbalance50 < -0.2) parts.push({ rule: `ask imbalance ${f.imbalance50.toFixed(2)}`, delta: -5 });
+    const lean = short ? -f.imbalance50 : f.imbalance50; // > 0 means the book leans with the trade
+    if (lean > 0.2) parts.push({ rule: `${short ? 'ask' : 'bid'} imbalance ${f.imbalance50.toFixed(2)}`, delta: 5 });
+    else if (lean < -0.2) parts.push({ rule: `${short ? 'bid' : 'ask'} imbalance ${f.imbalance50.toFixed(2)} (against the ${direction})`, delta: -5 });
   }
   if (f.spreadBps !== null && f.spreadBps > 8) parts.push({ rule: `spread ${f.spreadBps.toFixed(1)} bps`, delta: -10 });
   if (f.volZ5m > 2) parts.push({ rule: `volume z ${f.volZ5m.toFixed(1)}`, delta: 5 });
@@ -60,10 +63,10 @@ export function scoreSignal(asset: string, s: { regimes: string[] }): Scored {
   return { score: parts.reduce((a, p) => a + p.delta, 0), parts, reject: null };
 }
 
-function recordCandidate(c: { instrument: string; strategy: string; score: number; status: string; reasons: unknown; evidence: unknown; costs?: unknown; expiresAt: number; regime?: string; orderId?: string }) {
+function recordCandidate(c: { instrument: string; strategy: string; direction: 'long' | 'short'; score: number; status: string; reasons: unknown; evidence: unknown; costs?: unknown; expiresAt: number; regime?: string; orderId?: string }) {
   const id = uid('c');
   getDb().query('INSERT INTO candidates (id, ts, instrument, strategy, direction, score, status, reasons, evidence, costs, expires_at, order_id, regime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .run(id, now(), c.instrument, c.strategy, 'long', c.score, c.status, j(c.reasons), j(c.evidence), j(c.costs ?? null), c.expiresAt, c.orderId ?? null, c.regime ?? null);
+    .run(id, now(), c.instrument, c.strategy, c.direction, c.score, c.status, j(c.reasons), j(c.evidence), j(c.costs ?? null), c.expiresAt, c.orderId ?? null, c.regime ?? null);
   return id;
 }
 
@@ -163,7 +166,7 @@ async function onBarClose(asset: string, tf: string) {
       if (sig) {
         signals.push({ s, sig });
         getDb().query('INSERT INTO signals (id, ts, agent, strategy, instrument, direction, score, horizon, evidence, invalidation, expires_at, status, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(uid('s'), now(), 'A03-quant', `${s.id}@${s.version}`, primaryId(asset), 'long', null, `${sig.maxBars}x${tf}`, j(sig.evidence), `stop ${sig.stop}`, now() + paper.policy.signalTtlMs, 'raw', sig.rationale);
+          .run(uid('s'), now(), 'A03-quant', `${s.id}@${s.version}`, primaryId(asset), sig.direction, null, `${sig.maxBars}x${tf}`, j(sig.evidence), `stop ${sig.stop}`, now() + paper.policy.signalTtlMs, 'raw', sig.rationale);
       }
     }
     return { summary: `${asset}: ${approved.length} strategies evaluated on ${window.length} closed bars; ${signals.length} signal(s)`, signals: signals.length };
@@ -173,10 +176,11 @@ async function onBarClose(asset: string, tf: string) {
 
 async function route(asset: string, tf: string, s: ReturnType<typeof listStrategies>[number], sig: StrategySignal) {
   const instrument = primaryId(asset);
-  const scored = scoreSignal(asset, s);
+  const short = sig.direction === 'short';
+  const scored = scoreSignal(asset, s, sig.direction);
   const regime = shared.regimes.get(asset)?.trend;
   const expiresAt = sig.barTime + tfMs(tf as any) + paper.policy.signalTtlMs;
-  const base = { instrument, strategy: `${s.id}@${s.version}`, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION }, expiresAt, regime };
+  const base = { instrument, strategy: `${s.id}@${s.version}`, direction: sig.direction, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION }, expiresAt, regime };
   if (scored.reject || scored.score < SCORE_THRESHOLD) {
     const reason = scored.reject ?? `score ${scored.score} < ${SCORE_THRESHOLD}`;
     recordCandidate({ ...base, status: 'rejected', reasons: { reject: reason, parts: scored.parts } });
@@ -187,15 +191,16 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
     return { summary: `${asset} ${s.id} expired before routing` };
   }
   const book = hub.books.get(instrument);
-  // Limit style joins the best bid (post-only, maker fee, fill not guaranteed); market style pays the ask.
+  // Limit style joins the near side (post-only, maker fee, fill not guaranteed): the best bid for a long, the best
+  // ask for a short. Market style crosses: pays the ask for a long, sells into the bid for a short.
   const limit = PAPER_CONFIG.orderStyle === 'limit';
-  const top = limit ? book?.bids[0] : book?.asks[0];
+  const top = limit === !short ? book?.bids[0] : book?.asks[0];
   if (limit && !(book?.valid && top)) {
     recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'no valid book to price a limit order', parts: scored.parts } });
     return { summary: `${asset} ${s.id} rejected: no valid book` };
   }
   const ref = book?.valid && top ? top.p : sig.ref;
-  if (ref >= sig.target || ref <= sig.stop) {
+  if (short ? ref <= sig.target || ref >= sig.stop : ref >= sig.target || ref <= sig.stop) {
     recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts: scored.parts } });
     return { summary: `${asset} ${s.id} rejected: price moved past levels` };
   }
@@ -203,15 +208,15 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   const clientOrderId = 'ax-' + sha(`${s.id}|${instrument}|${sig.barTime}`).slice(0, 20);
   const res = await A07.job(`paper entry ${asset} ${s.id}`, async () => {
     const r = await paper.submitEntry({
-      intent: { clientOrderId, instrumentId: instrument, asset, side: 'buy', purpose: 'entry', refPrice: ref, stop: sig.stop, target: sig.target, strategyId: `${s.id}@${s.version}`, createdAt: now(), mode: 'paper',
+      intent: { clientOrderId, instrumentId: instrument, asset, side: short ? 'sell' : 'buy', purpose: 'entry', refPrice: ref, stop: sig.stop, target: sig.target, strategyId: `${s.id}@${s.version}`, createdAt: now(), mode: 'paper',
         ...(limit ? { orderType: 'limit' as const, limitPrice: ref } : { orderType: 'market' as const }) },
       agent: 'A07-execution', confidence: scored.score / 100, rationale: sig.rationale, evidence: { parts: scored.parts, signal: sig.evidence },
-      invalidation: `price <= ${sig.stop.toPrecision(6)}`, timeStopAt: now() + sig.maxBars * tfMs(tf as any), strategyApproved: true,
+      invalidation: `price ${short ? '>=' : '<='} ${sig.stop.toPrecision(6)}`, timeStopAt: now() + sig.maxBars * tfMs(tf as any), strategyApproved: true,
       correlations: shared.correlations[asset] ?? {}, candidateId: candId,
     });
     getDb().query('UPDATE candidates SET status=?, order_id=? WHERE id=?').run(r.decision.approved ? 'ordered' : 'risk_rejected', r.orderId || null, candId);
     const failed = r.decision.checks.filter((c) => !c.pass).map((c) => c.name);
-    return { summary: r.decision.approved ? `order ${r.orderId} qty ${r.decision.qty.toPrecision(4)}` : `risk rejected: ${failed.join(', ')}` };
+    return { summary: r.decision.approved ? `${short ? 'SHORT ' : ''}order ${r.orderId} qty ${r.decision.qty.toPrecision(4)}` : `risk rejected: ${failed.join(', ')}` };
   });
   return { summary: `${asset} ${s.id} score ${scored.score} → ${res?.summary ?? 'execution agent paused'}` };
 }

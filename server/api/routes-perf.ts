@@ -21,13 +21,13 @@ get('/bot/summary', () => {
   const rv = new Map(reviews(1000).map((r) => [r.positionId, r]));
   const trades = closed.map((p) => {
     const notional = (p.entry_avg ?? p.entry_price) * (p.entry_qty ?? p.qty);
-    return { id: p.id, asset: p.asset, instrument: p.instrument, strategy: p.strategy, opened: p.opened_at, closed: p.closed_at, holdMs: p.closed_at - p.opened_at,
+    return { id: p.id, asset: p.asset, instrument: p.instrument, strategy: p.strategy, side: p.side ?? 'long', opened: p.opened_at, closed: p.closed_at, holdMs: p.closed_at - p.opened_at,
       qty: p.entry_qty ?? p.qty, entry: p.entry_price, exit: p.exit_price, entryType: p.entry_type, exitType: p.exit_type, reason: p.exit_reason,
       pnl: p.realized_pnl, fees: p.fees, notional, ret: notional > 0 ? p.realized_pnl / notional : null, mfe: p.mfe, mae: p.mae, review: rv.get(p.id) ?? null };
   });
   const open = [...paper.positions.values()].map((p: any) => {
-    const mark = paper.markPrice(p.instrument);
-    const upnl = mark != null ? (mark - p.entry_price) * p.qty : null;
+    const mark = paper.markPrice(p.instrument, p.side);
+    const upnl = mark != null ? (p.side === 'short' ? p.entry_price - mark : mark - p.entry_price) * p.qty - paper.accruedBorrow(p) : null;
     return { ...p, mark, upnl, uret: upnl != null ? upnl / (p.entry_price * p.qty) : null };
   });
   const eqRows = db.query(`SELECT ts, equity FROM equity_snapshots WHERE mode='paper' ORDER BY ts`).all() as { ts: number; equity: number }[];
@@ -78,28 +78,30 @@ const humanReject = (r: string) => {
   if (m) return `wants ${m[2].split(', ').map((x) => x.replace(/_/g, ' ')).join(' or ')}, market is ${m[1].replace(/_/g, ' ')}`;
   return r.replace(/_/g, ' ');
 };
-export interface ActivityEvent { ts: number; kind: 'scan' | 'risk' | 'order' | 'buy' | 'sell' | 'review'; tone: 'dim' | 'warn' | 'info' | 'up' | 'dn'; asset: string | null; text: string }
+export interface ActivityEvent { ts: number; kind: 'scan' | 'risk' | 'order' | 'buy' | 'sell' | 'short' | 'cover' | 'review'; tone: 'dim' | 'warn' | 'info' | 'up' | 'dn'; asset: string | null; text: string }
 get('/bot/activity', (_r, _p, url) => {
   const db = getDb();
   const n = qn(url, 'limit', 60, 1, 300);
   const ev: ActivityEvent[] = [];
-  const cands = db.query(`SELECT c.ts, c.instrument, c.strategy, c.score, c.status, c.reasons, o.reject_reason FROM candidates c LEFT JOIN orders o ON o.id=c.order_id ORDER BY c.ts DESC LIMIT ?`).all(n) as any[];
+  const cands = db.query(`SELECT c.ts, c.instrument, c.strategy, c.direction, c.score, c.status, c.reasons, o.reject_reason FROM candidates c LEFT JOIN orders o ON o.id=c.order_id ORDER BY c.ts DESC LIMIT ?`).all(n) as any[];
   for (const c of cands) {
     const a = asset(c.instrument), st = sname(c.strategy), r = pj<any>(c.reasons, {});
     if (c.status === 'rejected') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: pass, ${r?.reject ? humanReject(r.reject) : `score ${c.score} < ${SCORE_THRESHOLD}`}` });
     else if (c.status === 'risk_rejected') ev.push({ ts: c.ts, kind: 'risk', tone: 'warn', asset: a, text: `${a} ${st} scored ${c.score}, risk gate said no: ${String(c.reject_reason ?? 'see RISK').split(';')[0].replace(/_/g, ' ')}` });
-    else if (c.status === 'ordered') ev.push({ ts: c.ts, kind: 'order', tone: 'info', asset: a, text: `${a} ${st} scored ${c.score}, passed every risk check: placing a buy` });
+    else if (c.status === 'ordered') ev.push({ ts: c.ts, kind: 'order', tone: 'info', asset: a, text: `${a} ${st} scored ${c.score}, passed every risk check: placing a ${c.direction === 'short' ? 'short (sell first, buy back later)' : 'buy'}` });
     else if (c.status === 'expired') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: signal expired before it could be placed` });
   }
   const fills = db.query(`SELECT f.ts, f.price, f.qty, o.instrument, o.side, o.intent, o.position_id, p.realized_pnl, p.entry_price, p.status AS pstatus, p.exit_reason
     FROM fills f JOIN orders o ON o.id=f.order_id LEFT JOIN positions p ON p.id=o.position_id ORDER BY f.ts DESC LIMIT ?`).all(n) as any[];
   for (const f of fills) {
     const a = asset(f.instrument);
-    if (f.side === 'buy') ev.push({ ts: f.ts, kind: 'buy', tone: 'up', asset: a, text: `BUY ${+Number(f.qty).toPrecision(5)} ${a} @ ${+Number(f.price).toPrecision(6)}` });
+    // entry buy = BUY, entry sell = SHORT, exit sell = SELL (closes a long), exit buy = COVER (closes a short)
+    if (f.intent === 'entry') ev.push({ ts: f.ts, kind: f.side === 'sell' ? 'short' : 'buy', tone: f.side === 'sell' ? 'dn' : 'up', asset: a, text: `${f.side === 'sell' ? 'SHORT' : 'BUY'} ${+Number(f.qty).toPrecision(5)} ${a} @ ${+Number(f.price).toPrecision(6)}` });
     else {
-      const r = f.entry_price ? f.price / f.entry_price - 1 : null;
-      ev.push({ ts: f.ts, kind: 'sell', tone: (f.realized_pnl ?? r ?? 0) >= 0 ? 'up' : 'dn', asset: a,
-        text: `SELL ${a} @ ${+Number(f.price).toPrecision(6)}${r != null ? ` (${r >= 0 ? '+' : ''}${(r * 100).toFixed(2)}% before fees)` : ''}${f.exit_reason ? `, ${String(f.exit_reason).replace(/_/g, ' ')}` : ''}` });
+      const cover = f.side === 'buy';
+      const r = f.entry_price ? (cover ? (f.entry_price - f.price) / f.entry_price : f.price / f.entry_price - 1) : null;
+      ev.push({ ts: f.ts, kind: cover ? 'cover' : 'sell', tone: (f.realized_pnl ?? r ?? 0) >= 0 ? 'up' : 'dn', asset: a,
+        text: `${cover ? 'COVER' : 'SELL'} ${a} @ ${+Number(f.price).toPrecision(6)}${r != null ? ` (${r >= 0 ? '+' : ''}${(r * 100).toFixed(2)}% before fees)` : ''}${f.exit_reason ? `, ${String(f.exit_reason).replace(/_/g, ' ')}` : ''}` });
     }
   }
   for (const r of reviews(n)) {
@@ -126,7 +128,8 @@ get('/bot/trade/:id', (_r, p) => {
   const checks = pj<any[]>(risk?.checks, []);
   const notional = (entry?.avg_price ?? pos.entry_price) * (entry?.filled_qty ?? pos.qty);
   return {
-    id: pos.id, asset: pos.asset, instrument: pos.instrument, strategy: pos.strategy, strategyName: sname(pos.strategy), status: pos.status,
+    id: pos.id, asset: pos.asset, instrument: pos.instrument, strategy: pos.strategy, strategyName: sname(pos.strategy), status: pos.status, side: pos.side ?? 'long',
+    borrowFee: pj<any>(pos.meta, {})?.borrowFee ?? null,
     opened: pos.opened_at, closed: pos.closed_at, qty: pos.qty, entry: pos.entry_price, exit: pos.exit_price, stop: pos.stop, target: pos.take_profit, timeStopAt: pos.time_stop_at,
     pnl: pos.realized_pnl, fees: pos.fees, ret: pos.status === 'closed' && notional > 0 ? pos.realized_pnl / notional : null, mfe: pos.mfe, mae: pos.mae, exitReason: pos.exit_reason,
     why: {
@@ -135,7 +138,7 @@ get('/bot/trade/:id', (_r, p) => {
       facts: Array.isArray(ev.signal) ? ev.signal : [],
       score: cand?.score ?? null, threshold: SCORE_THRESHOLD, parts: Array.isArray(ev.parts) ? ev.parts : pj<any>(cand?.reasons, {})?.parts ?? [], regime: cand?.regime ?? null,
       risk: risk ? { approved: !!risk.approved, policyVersion: risk.policy_version, passed: checks.filter((c) => c.pass).length, total: checks.length,
-        notable: checks.filter((c) => ['spread', 'slippage', 'cost_vs_target', 'adaptive_size', 'gross_exposure', 'book_participation'].includes(c.name)).map((c) => ({ name: c.name, detail: c.detail })) } : null,
+        notable: checks.filter((c) => ['short_allowed', 'spread', 'slippage', 'cost_vs_target', 'adaptive_size', 'gross_exposure', 'book_participation'].includes(c.name)).map((c) => ({ name: c.name, detail: c.detail })) } : null,
       orderType: entry?.type ?? null, limitPrice: entry?.limit_price ?? null, refPrice: entry?.ref_price ?? null, slippageBps: entry?.slippage_bps ?? null,
     },
     exitOrder: exit ? { type: exit.type, avg: exit.avg_price, slippageBps: exit.slippage_bps } : null,

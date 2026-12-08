@@ -49,11 +49,12 @@ export function Toasts() {
       seen.add(key);
       let t: Toast | null = null;
       const strat = String(p.strategy ?? '').split('@')[0].replace(/_/g, ' ');
-      if (p.status === 'open') t = { key, kind: 'buy', instrument: p.instrument, at: Date.now(), title: `BOUGHT ${p.asset}`, detail: `${qty(p.qty)} @ ${px(p.entry_price)} · ${strat} · stop ${px(p.stop)} · target ${px(p.take_profit)}` };
+      const sh = p.side === 'short';
+      if (p.status === 'open') t = { key, kind: 'buy', instrument: p.instrument, at: Date.now(), title: `${sh ? 'SHORTED' : 'BOUGHT'} ${p.asset}`, detail: `${qty(p.qty)} @ ${px(p.entry_price)} · ${strat} · stop ${px(p.stop)} · target ${px(p.take_profit)}` };
       else if (p.status === 'closed') {
-        const r = p.exit_price && p.entry_price ? p.exit_price / p.entry_price - 1 : null;
+        const r = p.exit_price && p.entry_price ? (sh ? (p.entry_price - p.exit_price) / p.entry_price : p.exit_price / p.entry_price - 1) : null;
         const win = (p.realized_pnl ?? r ?? 0) >= 0;
-        t = { key, kind: win ? 'win' : 'loss', instrument: p.instrument, at: Date.now(), title: `SOLD ${p.asset} ${p.realized_pnl != null ? usd(p.realized_pnl) : ''}`,
+        t = { key, kind: win ? 'win' : 'loss', instrument: p.instrument, at: Date.now(), title: `${sh ? 'COVERED' : 'SOLD'} ${p.asset} ${p.realized_pnl != null ? usd(p.realized_pnl) : ''}`,
           detail: `@ ${px(p.exit_price)}${r != null ? ` (${pct(r)} before fees)` : ''} · ${String(p.exit_reason ?? '').replace(/_/g, ' ')} · ${strat}` };
       }
       if (!t) return;

@@ -70,7 +70,7 @@ export function TraderDesk({ spark, summary }: { spark?: number[]; summary?: any
   const upnl = (summary?.open ?? []).reduce((a: number, p: any) => a + (p.upnl ?? 0), 0);
   const mood: Mood = open ? (upnl > 0 ? 'up' : upnl < 0 ? 'down' : 'flat') : (summary?.ret ?? 0) > 0 ? 'up' : 'flat';
   const status = open
-    ? `Holding ${open.asset} ${pct(open.uret)} (${usd(open.upnl)}). Stop ${px(open.stop)}, target ${px(open.take_profit)}.`
+    ? `${open.side === 'short' ? 'Short' : 'Holding'} ${open.asset} ${pct(open.uret)} (${usd(open.upnl)}). Stop ${px(open.stop)}, target ${px(open.take_profit)}.`
     : `No position. Watching ${act?.watching ?? '…'} coins with ${act?.strategiesLive?.length ?? '…'} live strateg${act?.strategiesLive?.length === 1 ? 'y' : 'ies'}.`;
   const lines = useMemo(() => [{ ts: Date.now(), tone: open ? (upnl >= 0 ? 'up' : 'dn') : 'dim', text: status, kind: 'status' }, ...events.slice(0, 6)], [events, status, open, upnl]);
   const cur = lines[i % lines.length];

@@ -188,6 +188,8 @@ table.t th.r, table.t td.r { text-align: right; }
 /* --- BOT page: solid side badges ------------------------------------------------------------------------------ */
 .b.buy { color: #001a0e; background: var(--up); border-color: var(--up); font-weight: 900; letter-spacing: .06em; }
 .b.sell { color: #fff; background: var(--dn); border-color: var(--dn); font-weight: 900; letter-spacing: .06em; }
+.b.short { color: #fff; background: #c026d3; border-color: #c026d3; font-weight: 900; letter-spacing: .06em; }
+.b.cover { color: #001426; background: #2f9bff; border-color: #2f9bff; font-weight: 900; letter-spacing: .06em; }
 
 /* --- GUIDE (instruction sheet) -------------------------------------------------------------------------------- */
 .guide { display: flex; flex-direction: column; gap: 6px; }

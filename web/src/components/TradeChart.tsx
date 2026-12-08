@@ -10,8 +10,8 @@ import { socket } from '../lib/ws';
 import { px, pct, sym } from '../lib/fmt';
 
 const TF_SEC: Record<string, number> = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400 };
-const UP = '#13e08a', DN = '#ff3d55';
-export interface TradeMark { id: string; opened: number; closed?: number | null; entry: number; exit?: number | null; ret?: number | null; open?: boolean; stop?: number; target?: number; qty?: number }
+const UP = '#13e08a', DN = '#ff3d55', SHORT_C = '#e040fb';
+export interface TradeMark { id: string; side?: 'long' | 'short'; opened: number; closed?: number | null; entry: number; exit?: number | null; ret?: number | null; open?: boolean; stop?: number; target?: number; qty?: number }
 
 export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; trades: TradeMark[]; focus?: string | null }) {
   const box = useRef<HTMLDivElement>(null);
@@ -87,17 +87,20 @@ export function TradeChart({ id, tf, trades, focus }: { id: string; tf: string; 
     for (const t of trades) {
       const tb = bucket(t.opened);
       if (tb < first) continue;
-      mk.push({ time: tb, position: 'belowBar', shape: 'arrowUp', color: UP, text: `BUY ${px(t.entry)}`, size: 1.4 });
+      const sh = t.side === 'short'; // a short sells first (arrow down, above the bar) and covers with a buy
+      mk.push(sh ? { time: tb, position: 'aboveBar', shape: 'arrowDown', color: SHORT_C, text: `SHORT ${px(t.entry)}`, size: 1.4 }
+        : { time: tb, position: 'belowBar', shape: 'arrowUp', color: UP, text: `BUY ${px(t.entry)}`, size: 1.4 });
       if (t.open) {
-        priceLines.current.push(s.createPriceLine({ price: t.entry, color: '#ffffff', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'BOT ENTRY' }));
+        priceLines.current.push(s.createPriceLine({ price: t.entry, color: '#ffffff', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: sh ? 'BOT SHORT' : 'BOT ENTRY' }));
         if (t.stop) priceLines.current.push(s.createPriceLine({ price: t.stop, color: DN, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: 'STOP' }));
         if (t.target) priceLines.current.push(s.createPriceLine({ price: t.target, color: UP, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: 'TARGET' }));
         continue;
       }
       if (t.closed == null || t.exit == null) continue;
       const xb = bucket(t.closed);
-      const win = (t.ret ?? t.exit - t.entry) >= 0;
-      mk.push({ time: xb, position: 'aboveBar', shape: 'arrowDown', color: win ? UP : DN, text: `SELL ${pct(t.ret ?? null)}`, size: 1.4 });
+      const win = (t.ret ?? (sh ? t.entry - t.exit : t.exit - t.entry)) >= 0;
+      mk.push(sh ? { time: xb, position: 'belowBar', shape: 'arrowUp', color: win ? UP : DN, text: `COVER ${pct(t.ret ?? null)}`, size: 1.4 }
+        : { time: xb, position: 'aboveBar', shape: 'arrowDown', color: win ? UP : DN, text: `SELL ${pct(t.ret ?? null)}`, size: 1.4 });
       if (xb > tb) {
         const l = c.addSeries(LineSeries, { color: win ? UP : DN, lineWidth: 2, lineStyle: LineStyle.Dashed, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
         l.setData([{ time: tb, value: t.entry }, { time: xb, value: t.exit }]);

@@ -55,3 +55,12 @@ export function heat(r: number | null | undefined, sat = 0.05): { background?: s
   const a = 0.14 + 0.76 * Math.abs(k);
   return { background: `rgba(var(${k >= 0 ? '--upbg' : '--dnbg'}),${a.toFixed(3)})`, color: Math.abs(k) > 0.33 ? '#fff' : k >= 0 ? 'var(--up)' : 'var(--dn)' };
 }
+
+/** Labels for the two legs of a trade: BUY → SELL for a long, SHORT → COVER for a short (sell first, buy back). */
+export const legs = (side?: string | null) => side === 'short'
+  ? { in: 'SHORT', out: 'COVER', inCls: 'short', outCls: 'cover', did: 'SHORTED', closed: 'COVERED', why: 'WHY IT SHORTED' }
+  : { in: 'BUY', out: 'SELL', inCls: 'buy', outCls: 'sell', did: 'BOUGHT', closed: 'SOLD', why: 'WHY IT BOUGHT' };
+/** A fill's badge from its side and purpose: entry buy BUY, entry sell SHORT, exit sell SELL, exit buy COVER. */
+export const fillLeg = (side: string, intent: string) => intent === 'entry'
+  ? (side === 'sell' ? { t: 'SHORT', c: 'short' } : { t: 'BUY', c: 'buy' })
+  : (side === 'buy' ? { t: 'COVER', c: 'cover' } : { t: 'SELL', c: 'sell' });

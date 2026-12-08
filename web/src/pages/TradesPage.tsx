@@ -2,7 +2,7 @@
 // result of each round trip, the open position's levels, and Mini Claude narrating the bot's real activity.
 import { useMemo, useState } from 'react';
 import { usePoll, useStore, select } from '../lib/store';
-import { pct, usd, px, cls, heat, dUtc, tUtc, sym, ok } from '../lib/fmt';
+import { pct, usd, px, cls, heat, dUtc, tUtc, sym, ok, legs } from '../lib/fmt';
 import { TradeChart, type TradeMark } from '../components/TradeChart';
 import { TraderDesk } from '../components/TraderDesk';
 
@@ -33,9 +33,9 @@ export function TradesPage() {
 
   const marks: TradeMark[] = useMemo(() => {
     const closed = (d?.trades ?? []).filter((t: any) => t.instrument === id)
-      .map((t: any) => ({ id: t.id, opened: t.opened, closed: t.closed, entry: t.entry, exit: t.exit, ret: t.ret, qty: t.qty }));
+      .map((t: any) => ({ id: t.id, side: t.side, opened: t.opened, closed: t.closed, entry: t.entry, exit: t.exit, ret: t.ret, qty: t.qty }));
     const open = (d?.open ?? []).filter((p: any) => p.instrument === id)
-      .map((p: any) => ({ id: p.id, opened: p.opened_at, entry: p.entry_price, open: true, stop: p.stop, target: p.take_profit, qty: p.qty, ret: p.uret }));
+      .map((p: any) => ({ id: p.id, side: p.side, opened: p.opened_at, entry: p.entry_price, open: true, stop: p.stop, target: p.take_profit, qty: p.qty, ret: p.uret }));
     return [...open, ...closed];
   }, [d, id]);
   const rows = useMemo(() => [...(d?.open ?? []).filter((p: any) => p.instrument === id).map((p: any) => ({ ...p, isOpen: true })), ...(d?.trades ?? []).filter((t: any) => t.instrument === id)], [d, id]);
@@ -90,12 +90,13 @@ export function TradesPage() {
           <div className="pb">
             {rows.map((t: any) => {
               const r = t.isOpen ? t.uret : t.ret;
+              const L = legs(t.side);
               return (
                 <div key={t.id} className={`tvis-trade ${focus === t.id ? 'on' : ''}`} onClick={() => setFocus(t.id)}>
                   <div className="tvis-trade-top">
-                    <span className="b buy">BUY</span><b style={{ color: '#fff' }}>{px(t.isOpen ? t.entry_price : t.entry)}</b>
+                    <span className={`b ${L.inCls}`}>{L.in}</span><b style={{ color: '#fff' }}>{px(t.isOpen ? t.entry_price : t.entry)}</b>
                     <span className="dim2">→</span>
-                    {t.isOpen ? <span className="tvis-live">HOLDING</span> : <><span className="b sell">SELL</span><b style={{ color: '#fff' }}>{px(t.exit)}</b></>}
+                    {t.isOpen ? <span className="tvis-live">{t.side === 'short' ? 'SHORT OPEN' : 'HOLDING'}</span> : <><span className={`b ${L.outCls}`}>{L.out}</span><b style={{ color: '#fff' }}>{px(t.exit)}</b></>}
                     <span className="hc" style={{ marginLeft: 'auto', ...heat(r, 0.01) }}>{ok(r) ? pct(r) : '—'}</span>
                   </div>
                   <div className="dim2" style={{ fontSize: 10.5, marginTop: 2 }}>
@@ -124,10 +125,11 @@ function TradeExplain({ id, onClose }: { id: string; onClose: () => void }) {
   if (!t) return <div className="explain"><div className="dim2">loading…</div></div>;
   const w = t.why ?? {};
   const open = t.status !== 'closed';
+  const L = legs(t.side);
   return (
     <div className="explain" onClick={(e) => e.stopPropagation()}>
       <div className="explain-h">
-        <span className="amb" style={{ fontWeight: 900, letterSpacing: '.06em' }}>WHY IT BOUGHT {t.asset}</span>
+        <span className="amb" style={{ fontWeight: 900, letterSpacing: '.06em' }}>{L.why} {t.asset}</span>
         <span className="dim2">{t.strategyName} · {dUtc(t.opened)}Z</span>
         <span className="explain-x" onClick={onClose} title="close">✕</span>
       </div>
@@ -149,16 +151,16 @@ function TradeExplain({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
         <div>
           <div className="k-lbl">The plan</div>
-          <div style={{ fontSize: 11 }}>{w.orderType === 'limit' ? 'limit' : 'market'} buy @ <b style={{ color: '#fff' }}>{px(t.entry)}</b></div>
+          <div style={{ fontSize: 11 }}>{w.orderType === 'limit' ? 'limit' : 'market'} {t.side === 'short' ? 'sell (short: sold first, buys back later)' : 'buy'} @ <b style={{ color: '#fff' }}>{px(t.entry)}</b></div>
           <div style={{ fontSize: 11 }}><span className="dn">stop {px(t.stop)}</span> · <span className="up">target {px(t.target)}</span></div>
-          {t.timeStopAt && <div className="dim" style={{ fontSize: 10.5 }}>sell anyway after {dur(t.timeStopAt - t.opened)}</div>}
+          {t.timeStopAt && <div className="dim" style={{ fontSize: 10.5 }}>{t.side === 'short' ? 'buy back' : 'sell'} anyway after {dur(t.timeStopAt - t.opened)}</div>}
         </div>
       </div>
       <div className="explain-out">
-        {open ? <span><span className="tvis-live">HOLDING</span> <span className="dim">best so far {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))}</span></span> : <>
-          <span className="b sell">SELL</span> @ <b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim">{String(t.exitReason).replace(/_/g, ' ')} after {dur(t.closed - t.opened)}</span>
+        {open ? <span><span className="tvis-live">{t.side === 'short' ? 'SHORT OPEN' : 'HOLDING'}</span> <span className="dim">best so far {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))}</span></span> : <>
+          <span className={`b ${L.outCls}`}>{L.out}</span> @ <b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim">{String(t.exitReason).replace(/_/g, ' ')} after {dur(t.closed - t.opened)}</span>
           <span className="hc" style={heat(t.ret, 0.01)}>{pct(t.ret)}</span> <b className={cls(t.pnl)}>{usd(t.pnl)}</b>
-          <span className="dim2">best during trade {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))} · fees {usd(t.fees)}</span></>}
+          <span className="dim2">best during trade {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))} · fees {usd(t.fees)}{t.borrowFee ? ` (incl. modelled borrow ${usd(t.borrowFee)})` : ''}</span></>}
       </div>
       {t.review && <div className="explain-rev"><span className={`b ${VERDICT_CLS[t.review.verdict]}`}>{t.review.verdict.toUpperCase()}</span> <span className="dim">{t.review.reasons.filter((x: string) => !x.startsWith('reviewed after the fact')).join('; ')}</span></div>}
     </div>

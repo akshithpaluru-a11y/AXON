@@ -14,6 +14,9 @@
 //  - if the displayed book crosses our price (best ask <= our bid), we fill at our price up to the crossing size;
 //  - trades with unknown aggressor side never consume queue; if our price level was not visible when we joined,
 //    only trade-throughs and crosses fill us.
+// Shorts (paper only): a short entry sells first and a buy closes it. Cash rises by the sale proceeds at entry and
+// falls by the buy-back cost at exit; equity counts the open short as a liability marked at the best ASK. A modelled
+// borrow fee (exec-config.ts) is charged at close: one period at open plus one per 4 h held.
 // LIVE TRADING IS NOT IMPLEMENTED IN THIS BUILD: there is no code path that sends orders to an exchange.
 import type { Mode, Trade } from '../../shared/types';
 import { getDb, audit, getSetting, setSetting, j, pj } from '../core/db';
@@ -21,7 +24,7 @@ import { Bus, log, now, uid, round } from '../core/util';
 import { instrumentById, primaryId } from '../core/registry';
 import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
-import { EXEC } from './exec-config';
+import { EXEC, borrowFee } from './exec-config';
 import { sizeMultiplier } from './adaptive';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
 
@@ -43,7 +46,7 @@ const ALLOWED: Record<OrderStatus, OrderStatus[]> = {
 };
 
 export interface Position {
-  id: string; instrument: string; asset: string; side: 'long'; qty: number; entry_price: number; opened_at: number;
+  id: string; instrument: string; asset: string; side: 'long' | 'short'; qty: number; entry_price: number; opened_at: number;
   stop: number; take_profit: number; time_stop_at: number; strategy: string; agent: string; fees: number;
   status: 'open' | 'closed'; mfe: number; mae: number; entry_order_id: string; exit_reason?: string; meta?: any;
 }
@@ -118,20 +121,28 @@ class PaperEngine {
     db.query('INSERT INTO order_events (order_id, ts, from_status, to_status, detail) VALUES (?,?,?,?,?)').run(orderId, now(), from, to, detail);
   }
 
-  markPrice(instrumentId: string): number | null {
+  /** Conservative mark: longs at the best bid (what a sale gets), shorts at the best ask (what a buy-back costs). */
+  markPrice(instrumentId: string, side: 'long' | 'short' = 'long'): number | null {
     const b = hub.books.get(instrumentId);
-    if (b?.valid && b.bids[0]) return b.bids[0].p; // longs marked at best bid (conservative)
+    const top = side === 'short' ? b?.asks[0] : b?.bids[0];
+    if (b?.valid && top) return top.p;
     return hub.tickers.get(instrumentId)?.last ?? null;
   }
 
+  /** Borrow fee a short has run up so far (charged when it closes). 0 for longs. */
+  accruedBorrow(p: Position, qty = p.qty) { return p.side === 'short' ? borrowFee(p.entry_price * qty, now() - p.opened_at) : 0; }
+
   equity() {
-    let unreal = 0, exposure = 0;
+    let unreal = 0, exposure = 0, value = 0;
     for (const p of this.positions.values()) {
-      const m = this.markPrice(p.instrument) ?? p.entry_price;
-      unreal += (m - p.entry_price) * p.qty;
-      exposure += m * p.qty;
+      const m = this.markPrice(p.instrument, p.side) ?? p.entry_price;
+      const dir = p.side === 'short' ? -1 : 1;
+      const borrow = this.accruedBorrow(p);
+      unreal += dir * (m - p.entry_price) * p.qty - borrow;
+      exposure += m * p.qty; // gross: longs and shorts both count
+      value += dir * m * p.qty - borrow;
     }
-    return { equity: this.cash + exposure, cash: this.cash, unrealized: unreal, exposure, realized: this.realized };
+    return { equity: this.cash + value, cash: this.cash, unrealized: unreal, exposure, realized: this.realized };
   }
 
   /** True while anything needs monitoring (open positions or resting orders). */
@@ -159,10 +170,10 @@ class PaperEngine {
       .map((w) => ({ asset: w.req!.intent.asset, instrumentId: w.instrument, notional: (w.qty - w.filled) * w.price }));
     const decision = evaluateRisk(intent, {
       now: now(), killed: this.killed, mode: this.mode, equity: eq.equity, peakEquity: this.peakEquity, dayStartEquity: this.dayStartEquity(eq.equity),
-      positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument) ?? p.entry_price) * p.qty })), ...reserved],
+      positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument, p.side) ?? p.entry_price) * p.qty })), ...reserved],
       workingOrders: this.working.size, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
       venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations,
-      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, sizeMult: sizeMultiplier(intent.strategyId),
+      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, sizeMult: sizeMultiplier(intent.strategyId), borrowFeeRate: EXEC.borrowFeePer4h,
     }, this.policy);
     const decisionId = uid('rd');
     db.query('INSERT INTO risk_decisions (id, ts, client_order_id, approved, checks, policy_version, mode) VALUES (?,?,?,?,?,?,?)').run(decisionId, now(), intent.clientOrderId, decision.approved ? 1 : 0, j(decision.checks), this.policyVersion, this.mode);
@@ -171,7 +182,7 @@ class PaperEngine {
     const isLimit = intent.orderType === 'limit';
     const orderId = uid('o');
     db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, limit_price, status, mode, intent, strategy, agent, confidence, rationale, evidence, invalidation, stop, take_profit, time_stop_at, updated_at, ref_price)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, intent.clientOrderId, now(), intent.instrumentId, 'buy', isLimit ? 'limit' : 'market', round(decision.qty), isLimit ? intent.limitPrice ?? null : null,
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, intent.clientOrderId, now(), intent.instrumentId, intent.side, isLimit ? 'limit' : 'market', round(decision.qty), isLimit ? intent.limitPrice ?? null : null,
       'new', this.mode, 'entry', intent.strategyId, req.agent, req.confidence, req.rationale, j(req.evidence), req.invalidation, intent.stop ?? null, intent.target ?? null, req.timeStopAt, now(), intent.refPrice);
     db.query('INSERT INTO order_events (order_id, ts, from_status, to_status, detail) VALUES (?,?,?,?,?)').run(orderId, now(), null, 'new', `risk decision ${decisionId}`);
     if (!decision.approved) {
@@ -184,9 +195,9 @@ class PaperEngine {
     this.transition(orderId, 'new', 'approved', 'risk approved');
     if (isLimit) {
       const price = intent.limitPrice!;
-      this.transition(orderId, 'approved', 'submitted', `post-only limit buy @ ${price}`);
-      const w: WorkingOrder = { orderId, kind: 'entry', instrument: intent.instrumentId, side: 'buy', price, qty: decision.qty, filled: 0,
-        queueAhead: this.queueAt(intent.instrumentId, 'buy', price), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: now() + this.policy.limitEntryTtlMs, req };
+      this.transition(orderId, 'approved', 'submitted', `post-only limit ${intent.side}${intent.side === 'sell' ? ' (short)' : ''} @ ${price}`);
+      const w: WorkingOrder = { orderId, kind: 'entry', instrument: intent.instrumentId, side: intent.side, price, qty: decision.qty, filled: 0,
+        queueAhead: this.queueAt(intent.instrumentId, intent.side, price), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: now() + this.policy.limitEntryTtlMs, req };
       this.working.set(orderId, w);
       this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown (level not visible): fills only on trade-through' : `queue ahead ${w.queueAhead}`}; expires in ${Math.round(this.policy.limitEntryTtlMs / 1000)}s`);
       paperBus.emit('order', this.order(orderId));
@@ -221,12 +232,13 @@ class PaperEngine {
       paperBus.emit('order', this.order(orderId));
       return;
     }
-    const w = walkBook(book.asks, qty);
+    const sell = req.intent.side === 'sell'; // a short entry sells into the bids
+    const w = walkBook(sell ? book.bids : book.asks, qty);
     if (!w) { this.transition(orderId, 'submitted', 'cancelled', 'no liquidity'); return; }
     const mid = (book.bids[0].p + book.asks[0].p) / 2;
     const fee = w.avg * w.filled * PAPER_CONFIG.takerFee;
     const status: OrderStatus = w.filled >= qty * 0.999 ? 'filled' : 'partially_filled';
-    const slip = ((w.avg - (req.intent.refPrice)) / req.intent.refPrice) * 1e4;
+    const slip = ((sell ? req.intent.refPrice - w.avg : w.avg - req.intent.refPrice) / req.intent.refPrice) * 1e4; // positive = worse than ref
     const latency = t0 - req.intent.createdAt;
     this.latency.push(latency); if (this.latency.length > 500) this.latency.shift();
     db.transaction(() => {
@@ -244,7 +256,8 @@ class PaperEngine {
   private openOrAdd(orderId: string, req: EntryRequest, price: number, qty: number, fee: number, ts: number): Position {
     const db = getDb();
     const existing = [...this.positions.values()].find((p) => p.entry_order_id === orderId);
-    this.cash -= price * qty + fee;
+    const short = req.intent.side === 'sell';
+    this.cash += short ? price * qty - fee : -(price * qty + fee); // a short receives the sale proceeds
     if (existing) {
       existing.entry_price = (existing.entry_price * existing.qty + price * qty) / (existing.qty + qty);
       existing.qty += qty; existing.fees += fee;
@@ -254,12 +267,12 @@ class PaperEngine {
       return existing;
     }
     const pos: Position = {
-      id: uid('p'), instrument: req.intent.instrumentId, asset: req.intent.asset, side: 'long', qty, entry_price: price, opened_at: ts,
+      id: uid('p'), instrument: req.intent.instrumentId, asset: req.intent.asset, side: short ? 'short' : 'long', qty, entry_price: price, opened_at: ts,
       stop: req.intent.stop!, take_profit: req.intent.target!, time_stop_at: req.timeStopAt, strategy: req.intent.strategyId, agent: req.agent,
       fees: fee, status: 'open', mfe: 0, mae: 0, entry_order_id: orderId, meta: { candidateId: req.candidateId, rationale: req.rationale, invalidation: req.invalidation },
     };
     db.query(`INSERT INTO positions (id, instrument, asset, side, qty, entry_price, opened_at, stop, take_profit, time_stop_at, strategy, agent, fees, status, mode, entry_order_id, meta)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(pos.id, pos.instrument, pos.asset, 'long', pos.qty, pos.entry_price, pos.opened_at, pos.stop, pos.take_profit, pos.time_stop_at, pos.strategy, pos.agent, fee, 'open', 'paper', orderId, j(pos.meta));
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(pos.id, pos.instrument, pos.asset, pos.side, pos.qty, pos.entry_price, pos.opened_at, pos.stop, pos.take_profit, pos.time_stop_at, pos.strategy, pos.agent, fee, 'open', 'paper', orderId, j(pos.meta));
     db.query('UPDATE orders SET position_id=? WHERE id=?').run(pos.id, orderId);
     this.positions.set(pos.id, pos);
     this.persistAccount();
@@ -267,19 +280,20 @@ class PaperEngine {
     return pos;
   }
 
-  /** Rest a take-profit limit sell for the whole position at its target (limit style only). */
+  /** Rest a take-profit limit for the whole position at its target (limit style only): a sell for a long, a buy for a short. */
   placeTarget(p: Position) {
     if ([...this.working.values()].some((w) => w.kind === 'target' && w.positionId === p.id)) return;
     const db = getDb();
+    const side = p.side === 'short' ? 'buy' : 'sell';
     const orderId = uid('o');
     const attempt = (db.query("SELECT COUNT(*) AS n FROM orders WHERE position_id=? AND intent='exit'").get(p.id) as { n: number }).n + 1;
     db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, limit_price, status, mode, intent, strategy, agent, rationale, updated_at, position_id, ref_price)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, `tp-${p.id}-${attempt}`, now(), p.instrument, 'sell', 'limit', p.qty, p.take_profit, 'new', 'paper', 'exit', p.strategy, 'A07-execution', 'resting take-profit', now(), p.id, p.take_profit);
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, `tp-${p.id}-${attempt}`, now(), p.instrument, side, 'limit', p.qty, p.take_profit, 'new', 'paper', 'exit', p.strategy, 'A07-execution', 'resting take-profit', now(), p.id, p.take_profit);
     db.query('INSERT INTO order_events (order_id, ts, from_status, to_status, detail) VALUES (?,?,?,?,?)').run(orderId, now(), null, 'new', 'take-profit');
     this.transition(orderId, 'new', 'approved', 'risk-reducing exit');
-    this.transition(orderId, 'approved', 'submitted', `limit sell @ ${p.take_profit}`);
-    const w: WorkingOrder = { orderId, kind: 'target', instrument: p.instrument, side: 'sell', price: p.take_profit, qty: p.qty, filled: 0,
-      queueAhead: this.queueAt(p.instrument, 'sell', p.take_profit), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: null, positionId: p.id };
+    this.transition(orderId, 'approved', 'submitted', `limit ${side} @ ${p.take_profit}`);
+    const w: WorkingOrder = { orderId, kind: 'target', instrument: p.instrument, side, price: p.take_profit, qty: p.qty, filled: 0,
+      queueAhead: this.queueAt(p.instrument, side, p.take_profit), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: null, positionId: p.id };
     this.working.set(orderId, w);
     this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown: fills only on trade-through or cross' : `queue ahead ${w.queueAhead}`}`);
     paperBus.emit('order', this.order(orderId));
@@ -366,14 +380,17 @@ class PaperEngine {
   private applyExitFill(p: Position, orderId: string, price: number, qty: number, fee: number, reason: string): boolean {
     const db = getDb();
     const entryFeeShare = p.fees * Math.min(1, qty / p.qty); // p.fees = entry fee not yet allocated to an exit
-    const pnl = (price - p.entry_price) * qty - fee - entryFeeShare;
-    this.cash += price * qty - fee;
+    const short = p.side === 'short';
+    const borrow = this.accruedBorrow(p, Math.min(qty, p.qty)); // shorts: modelled borrow fee on the part closed
+    const pnl = (short ? p.entry_price - price : price - p.entry_price) * qty - fee - entryFeeShare - borrow;
+    this.cash += short ? -(price * qty + fee) - borrow : price * qty - fee; // a short buys the coin back
     this.realized += pnl;
+    if (borrow > 0) p.meta = { ...(p.meta ?? {}), borrowFee: (p.meta?.borrowFee ?? 0) + borrow };
     if (qty >= p.qty * 0.999) {
       const tot = db.query(`SELECT SUM(f.fee) AS fees, SUM(CASE WHEN o.intent='exit' THEN f.price*f.qty END) / SUM(CASE WHEN o.intent='exit' THEN f.qty END) AS exitAvg
         FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.position_id=?`).get(p.id) as { fees: number; exitAvg: number };
-      db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=COALESCE(realized_pnl,0)+?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=? WHERE id=?`)
-        .run(now(), tot.exitAvg, pnl, tot.fees, orderId, reason, p.mfe, p.mae, p.id);
+      db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=COALESCE(realized_pnl,0)+?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=?, meta=? WHERE id=?`)
+        .run(now(), tot.exitAvg, pnl, tot.fees + (p.meta?.borrowFee ?? 0), orderId, reason, p.mfe, p.mae, j(p.meta ?? null), p.id);
       this.positions.delete(p.id);
       this.lastExitAt.set(p.instrument, now());
       for (const w of [...this.working.values()]) if (w.positionId === p.id) this.cancelWorking(w, `position closed (${reason})`);
@@ -386,7 +403,7 @@ class PaperEngine {
     }
     p.qty -= qty;
     p.fees -= entryFeeShare;
-    db.query('UPDATE positions SET qty=?, fees=?, realized_pnl=COALESCE(realized_pnl,0)+? WHERE id=?').run(p.qty, p.fees, pnl, p.id);
+    db.query('UPDATE positions SET qty=?, fees=?, realized_pnl=COALESCE(realized_pnl,0)+?, meta=? WHERE id=?').run(p.qty, p.fees, pnl, j(p.meta ?? null), p.id);
     this.persistAccount();
     return false;
   }
@@ -397,14 +414,17 @@ class PaperEngine {
     for (const p of [...this.positions.values()]) {
       if (this.exitsInFlight.has(p.id) || !this.positions.has(p.id)) continue;
       const book = hub.books.get(p.instrument);
-      if (!book?.valid || !book.bids[0]) continue;
-      const bid = book.bids[0].p;
-      p.mfe = Math.max(p.mfe, (bid - p.entry_price) / p.entry_price);
-      p.mae = Math.min(p.mae, (bid - p.entry_price) / p.entry_price);
+      const short = p.side === 'short';
+      const top = short ? book?.asks[0] : book?.bids[0]; // the price we would close at: bid for a long, ask for a short
+      if (!book?.valid || !top) continue;
+      const px = top.p;
+      const move = ((short ? p.entry_price - px : px - p.entry_price) / p.entry_price);
+      p.mfe = Math.max(p.mfe, move);
+      p.mae = Math.min(p.mae, move);
       const restingTarget = [...this.working.values()].some((w) => w.kind === 'target' && w.positionId === p.id);
       let reason: string | null = null;
-      if (bid <= p.stop) reason = 'stop';
-      else if (bid >= p.take_profit && !restingTarget) reason = 'target'; // a resting take-profit fills itself
+      if (short ? px >= p.stop : px <= p.stop) reason = 'stop';
+      else if ((short ? px <= p.take_profit : px >= p.take_profit) && !restingTarget) reason = 'target'; // a resting take-profit fills itself
       else if (now() >= p.time_stop_at) reason = 'time_stop';
       if (reason) void this.exit(p.id, reason);
     }
@@ -423,7 +443,7 @@ class PaperEngine {
     const coid = `exit-${positionId}-${attempt}`;
     try {
       db.query(`INSERT INTO orders (id, client_order_id, ts, instrument, side, type, qty, status, mode, intent, strategy, agent, rationale, updated_at, position_id, ref_price)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, coid, now(), p.instrument, 'sell', 'market', p.qty, 'new', 'paper', 'exit', p.strategy, 'A07-execution', `exit: ${reason}`, now(), p.id, this.markPrice(p.instrument));
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(orderId, coid, now(), p.instrument, p.side === 'short' ? 'buy' : 'sell', 'market', p.qty, 'new', 'paper', 'exit', p.strategy, 'A07-execution', `exit: ${reason}`, now(), p.id, this.markPrice(p.instrument, p.side));
       db.query('INSERT INTO order_events (order_id, ts, from_status, to_status, detail) VALUES (?,?,?,?,?)').run(orderId, now(), null, 'new', reason);
       this.transition(orderId, 'new', 'approved', 'exits bypass entry limits but not data validity');
       this.transition(orderId, 'approved', 'submitted', '');
@@ -435,8 +455,8 @@ class PaperEngine {
         hub.pushIntel({ type: 'risk', severity: 'warn', title: `Exit blocked for ${p.instrument}: stale book`, assets: [p.asset], source: 'paper-engine', kind: 'computed' });
         return false;
       }
-      const w = walkBook(book.bids, p.qty);
-      if (!w) { this.transition(orderId, 'submitted', 'cancelled', 'no bid liquidity'); return false; }
+      const w = walkBook(p.side === 'short' ? book.asks : book.bids, p.qty); // a short is closed by buying from the asks
+      if (!w) { this.transition(orderId, 'submitted', 'cancelled', 'no liquidity to close'); return false; }
       const fee = w.avg * w.filled * PAPER_CONFIG.takerFee;
       let closed = false;
       db.transaction(() => {

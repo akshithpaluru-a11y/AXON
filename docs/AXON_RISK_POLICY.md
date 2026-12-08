@@ -147,3 +147,15 @@ models, not real executions. Gross P&L there is price-only, before fees, for bot
 Not implemented. There is no code path that sends an order to an exchange with real money. The only keys AXON
 accepts are the optional Alpaca paper keys above, which cannot reach a live account.
 `/api/system` reports live trading as unavailable with the reason.
+
+## Paper shorts (policy field `allowShort`, default 1)
+
+The bot may open paper shorts: a short entry sells first and a buy (COVER) closes it. The gate runs the same checks
+mirrored for direction: the stop must sit ABOVE the entry, the target BELOW it, the post-only limit must rest above the
+best bid, and the cost check counts one period of the modelled borrow fee. Shorts are marked at the best ask and count
+toward gross, asset and correlated exposure exactly like longs. Leverage stays at 1.
+
+Borrow cost is an ASSUMPTION (`AXON_BORROW_FEE_4H`, default 0.02% of entry notional at open and every 4 h held),
+shaped like a margin venue's rollover fee; it is charged at close and shown in the trade's fees. Shorts never reach the
+Alpaca mirror (Alpaca crypto accounts cannot short); the mirror records each one as skipped with that reason.
+Set `allowShort` to 0 through the risk policy API to return to long-only.

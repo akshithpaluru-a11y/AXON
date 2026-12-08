@@ -18,11 +18,11 @@ function Section({ n, title, children, wide }: { n: string; title: string; child
 
 const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
   { k: '01', t: 'Live data', d: 'Coinbase, Kraken, Binance.US books, trades and closed candles. Nothing simulated.', c: '#2f9bff', page: 'SYS' },
-  { k: '02', t: 'Strategy signal', d: '3 rule-based strategies check every closed 5m bar: trend pullback, volume breakout, range mean-reversion.', c: '#a78bfa', page: 'ALPHA' },
+  { k: '02', t: 'Strategy signal', d: '6 rule-based strategies check every closed 5m bar. 3 go long (trend pullback, volume breakout, range dip) and 3 go short (downtrend rally, volume breakdown, range fade).', c: '#a78bfa', page: 'ALPHA' },
   { k: '03', t: 'Score ≥ 60', d: 'Orchestrator scores each signal on regime fit, volume, spread and volatility. Below 60 → rejected, reason logged.', c: '#ffa21a', page: 'ALPHA' },
   { k: '04', t: 'Risk gate', d: '20+ deterministic checks: kill switch, drawdown, daily loss, exposure, spread, slippage, cost vs target. One fail = no trade.', c: '#ff3d55', page: 'RISK' },
-  { k: '05', t: 'BUY (paper)', d: 'Sized so hitting the stop loses {risk} of equity. Fills against the real order book with real fees.', c: '#13e08a', page: 'EXEC' },
-  { k: '06', t: 'SELL', d: 'Exits on take-profit, stop-loss or the time limit. Or you close it.', c: '#13e08a', page: 'BOT' },
+  { k: '05', t: 'BUY or SHORT (paper)', d: 'Sized so hitting the stop loses {risk} of equity. A short sells first and buys back later, paying a modelled borrow fee. Fills against the real order book with real fees.', c: '#13e08a', page: 'EXEC' },
+  { k: '06', t: 'SELL or COVER', d: 'Closes on take-profit, stop-loss or the time limit, or when you close it. A long closes with a SELL, a short with a COVER (buy back).', c: '#13e08a', page: 'BOT' },
   { k: '07', t: 'Review', d: 'After every sell the strategy is re-scored: KEEP, IMPROVE (new parameters) or RETIRE.', c: '#ffd60a', page: 'BOT' },
 ];
 
@@ -72,7 +72,7 @@ export function GuidePage() {
         <Section n="1" title="Reading the BOT page">
           <ul>
             <li><b>Account return</b>: how much the whole paper account is up or down since it started, including open trades.</li>
-            <li><span className="b buy">BUY</span> / <span className="b sell">SELL</span>: each row in the trade journal is one round trip: what it bought, at what price, when and why it sold.</li>
+            <li><span className="b buy">BUY</span> → <span className="b sell">SELL</span> is a long (profits when price rises). <span className="b short">SHORT</span> → <span className="b cover">COVER</span> is a short (profits when price falls). Each journal row is one round trip.</li>
             <li><b>Return</b>: % made or lost on that trade <i>after</i> fees on both sides. Green cell = profit, red = loss; brighter = bigger.</li>
             <li><b>Every trade</b> chart: one bar per trade (left axis) and the running total for the account (orange line).</li>
             <li><b>Holding now</b>: open positions with their stop, target and live open %.</li>
@@ -146,7 +146,7 @@ export function GuidePage() {
             <li>In Alpaca, switch to <b>Paper Trading</b> → API Keys → Generate, and paste the two keys into <span className="amb">.env</span> yourself.</li>
             <li>Restart AXON. EXEC then shows each paper decision's second fill from your Alpaca paper account.</li>
           </ol>
-          <div className="dim2">AXON only talks to Alpaca's paper endpoint and refuses live accounts.</div>
+          <div className="dim2">AXON only talks to Alpaca's paper endpoint and refuses live accounts. Shorts stay in AXON's own paper engine: Alpaca crypto accounts cannot short.</div>
         </Section>
 
         <Section n="7" title="Every page" wide>

@@ -9,11 +9,13 @@
 //  - if stop and target are both inside one bar, the stop is assumed to fill first
 //  - gaps through the stop fill at the bar open (worse price); stops and time stops pay taker fee + slippage
 //  - position size uses the same risk rule as the live paper engine
+//  - shorts are the mirror image: a sell limit rests at the close and fills only if a later bar trades strictly ABOVE
+//    it; stops are above, targets below; the modelled borrow fee (exec-config.ts) is charged at exit
 // Historical results are research evidence only, never a guarantee of future performance.
 import type { Candle } from '../../shared/types';
 import { tradeStats, maxDrawdown, sharpe, sortino, bootstrapFinalReturn, simpleReturns } from '../../shared/stats';
 import type { StrategyDef } from './strategies';
-import { EXEC } from './exec-config';
+import { EXEC, borrowFee } from './exec-config';
 
 export const WINDOW = 300; // identical trailing window used live (orchestrator) and in research
 
@@ -25,7 +27,7 @@ export interface BtConfig {
 export const DEFAULT_BT: BtConfig = { feeRate: EXEC.takerFee, slippageBps: 3, riskPct: 0.005, maxPositionPct: 0.15, startEquity: 100_000,
   orderStyle: EXEC.orderStyle, makerFeeRate: EXEC.makerFee, limitTtlBars: 1 };
 
-export interface BtTrade { entryT: number; exitT: number; entry: number; exit: number; qty: number; pnl: number; ret: number; reason: string; fees: number }
+export interface BtTrade { entryT: number; exitT: number; entry: number; exit: number; qty: number; pnl: number; ret: number; reason: string; fees: number; side?: 'long' | 'short' }
 export interface BtResult {
   trades: BtTrade[];
   missed: { t: number; limit: number }[];
@@ -44,46 +46,56 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
   const makerFee = cfg.makerFeeRate ?? cfg.feeRate;
   const ttl = Math.max(1, cfg.limitTtlBars ?? 1);
   let cash = cfg.startEquity;
-  type Pos = { qty: number; entry: number; stop: number; target: number; entryIdx: number; maxBars: number; fees: number; entryT: number };
+  type Pos = { qty: number; entry: number; stop: number; target: number; entryIdx: number; maxBars: number; fees: number; entryT: number; short: boolean };
   let pos = null as Pos | null; // assigned inside open(), so keep TS from narrowing it to null
   let pending: (NonNullable<ReturnType<StrategyDef['evaluate']>> & { limit: number; expiresIdx: number }) | null = null;
   const slip = cfg.slippageBps / 1e4;
   const from = Math.max(startIdx, s.minBars);
   const open = (fill: number, feeRate: number, i: number, p: NonNullable<typeof pending>) => {
-    const stopDist = fill - p.stop;
+    const short = p.direction === 'short';
+    const stopDist = short ? p.stop - fill : fill - p.stop;
     if (stopDist <= 0) return;
     const eq = cash;
     const qty = Math.min((eq * cfg.riskPct) / stopDist, (eq * cfg.maxPositionPct) / fill);
     const fee = qty * fill * feeRate;
-    cash -= qty * fill + fee;
-    pos = { qty, entry: fill, stop: p.stop, target: p.target, entryIdx: i, maxBars: p.maxBars, fees: fee, entryT: bars[i].t };
+    cash += short ? qty * fill - fee : -(qty * fill + fee);
+    pos = { qty, entry: fill, stop: p.stop, target: p.target, entryIdx: i, maxBars: p.maxBars, fees: fee, entryT: bars[i].t, short };
+  };
+  /** Book an exit; returns the trade. Shorts buy back (and pay the modelled borrow fee). */
+  const close = (p: Pos, exit: number, fee: number, t: number, reason: string): BtTrade => {
+    const borrow = p.short ? borrowFee(p.entry * p.qty, t - p.entryT) : 0;
+    cash += p.short ? -(p.qty * exit + fee + borrow) : p.qty * exit - fee;
+    const pnl = (p.short ? p.entry - exit : exit - p.entry) * p.qty - fee - p.fees - borrow;
+    return { entryT: p.entryT, exitT: t, entry: p.entry, exit, qty: p.qty, pnl, ret: pnl / (p.entry * p.qty), reason, fees: fee + p.fees + borrow, side: p.short ? 'short' : 'long' };
   };
   for (let i = from; i < endIdx; i++) {
     const b = bars[i];
     let filledThisBar = false;
     // 1) execute a pending entry in this bar
     if (pending && !pos) {
-      if (!limitStyle) { open(b.o * (1 + slip), cfg.feeRate, i, pending); pending = null; }
-      else if (b.l < pending.limit) { open(pending.limit, makerFee, i, pending); filledThisBar = true; pending = null; }
+      const sh = pending.direction === 'short';
+      if (!limitStyle) { open(b.o * (sh ? 1 - slip : 1 + slip), cfg.feeRate, i, pending); pending = null; }
+      else if (sh ? b.h > pending.limit : b.l < pending.limit) { open(pending.limit, makerFee, i, pending); filledThisBar = true; pending = null; }
       else if (i >= pending.expiresIdx) { missed.push({ t: b.t, limit: pending.limit }); pending = null; }
     }
     // 2) manage open position within this bar (conservative ordering)
     if (pos) {
       const p: Pos = pos;
       let exit: number | null = null, reason = '', exitFee = cfg.feeRate;
-      if (b.o <= p.stop) { exit = b.o * (1 - slip); reason = 'stop_gap'; }
-      else if (b.l <= p.stop) { exit = p.stop * (1 - slip); reason = 'stop'; }
+      // adverse = toward the stop: down for a long, up for a short. Market exits pay slippage in the adverse direction.
+      const adv = (x: number) => (p.short ? x * (1 + slip) : x * (1 - slip));
+      const hitStopOpen = p.short ? b.o >= p.stop : b.o <= p.stop;
+      const hitStop = p.short ? b.h >= p.stop : b.l <= p.stop;
+      if (hitStopOpen) { exit = adv(b.o); reason = 'stop_gap'; }
+      else if (hitStop) { exit = adv(p.stop); reason = 'stop'; }
       else if (limitStyle) {
-        if (!filledThisBar && b.h > p.target) { exit = p.target; reason = 'target'; exitFee = makerFee; }
-        else if (i - p.entryIdx >= p.maxBars) { exit = b.c * (1 - slip); reason = 'time_stop'; }
+        if (!filledThisBar && (p.short ? b.l < p.target : b.h > p.target)) { exit = p.target; reason = 'target'; exitFee = makerFee; }
+        else if (i - p.entryIdx >= p.maxBars) { exit = adv(b.c); reason = 'time_stop'; }
       }
-      else if (b.h >= p.target) { exit = p.target * (1 - slip); reason = 'target'; }
-      else if (i - p.entryIdx >= p.maxBars) { exit = b.c * (1 - slip); reason = 'time_stop'; }
+      else if (p.short ? b.l <= p.target : b.h >= p.target) { exit = adv(p.target); reason = 'target'; }
+      else if (i - p.entryIdx >= p.maxBars) { exit = adv(b.c); reason = 'time_stop'; }
       if (exit !== null) {
-        const fee = p.qty * exit * exitFee;
-        cash += p.qty * exit - fee;
-        const pnl = (exit - p.entry) * p.qty - fee - p.fees;
-        trades.push({ entryT: p.entryT, exitT: b.t, entry: p.entry, exit, qty: p.qty, pnl, ret: pnl / (p.entry * p.qty), reason, fees: fee + p.fees });
+        trades.push(close(p, exit, p.qty * exit * exitFee, b.t, reason));
         pos = null;
       }
     }
@@ -93,16 +105,13 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
       const sig = s.evaluate(window, params);
       pending = sig ? { ...sig, limit: b.c, expiresIdx: i + ttl } : null;
     }
-    const mark = pos ? pos.qty * b.c : 0;
+    const mark = pos ? (pos.short ? -1 : 1) * pos.qty * b.c : 0;
     equity.push({ t: b.t, e: cash + mark });
   }
   if (pos) { // close at last close for accounting
     const p: Pos = pos;
     const last = bars[endIdx - 1];
-    const fee = p.qty * last.c * cfg.feeRate;
-    cash += p.qty * last.c - fee;
-    const pnl = (last.c - p.entry) * p.qty - fee - p.fees;
-    trades.push({ entryT: p.entryT, exitT: last.t, entry: p.entry, exit: last.c, qty: p.qty, pnl, ret: pnl / (p.entry * p.qty), reason: 'end_of_data', fees: fee + p.fees });
+    trades.push(close(p, last.c, p.qty * last.c * cfg.feeRate, last.t, 'end_of_data'));
   }
   const eqv = equity.map((x) => x.e);
   const daily: number[] = [];

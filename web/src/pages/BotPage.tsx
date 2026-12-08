@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import { usePoll, useStore, select, goto } from '../lib/store';
 import { post } from '../lib/api';
-import { px, pct, usd, cls, qty, dUtc, tUtc, heat, ok, sym, num } from '../lib/fmt';
+import { px, pct, usd, cls, qty, dUtc, tUtc, heat, ok, sym, num, legs, fillLeg } from '../lib/fmt';
 import { MiniChart } from '../components/MiniChart';
 import { Badge } from '../components/Layout';
 
@@ -75,23 +75,23 @@ export function BotPage() {
           <table className="t"><thead><tr><th>Asset</th><th>Strategy</th><th>Bought</th><th className="r">Qty</th><th className="r">Entry</th><th className="r">Now</th><th className="r">Open %</th><th className="r">Open P&amp;L</th><th className="r">Stop</th><th className="r">Target</th><th>Time limit</th></tr></thead>
             <tbody>{d.open.map((p: any) => (
               <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => { select(p.instrument); goto('CHART'); }}>
-                <td><b className="amb">{p.asset}</b></td><td className="dim">{p.strategy}</td><td>{dUtc(p.opened_at)}</td><td className="r">{qty(p.qty)}</td><td className="r">{px(p.entry_price)}</td><td className="r" style={{ color: '#fff' }}>{px(p.mark)}</td>
+                <td><b className="amb">{p.asset}</b> <span className={`b ${legs(p.side).inCls}`} style={{ fontSize: 9 }}>{p.side === 'short' ? 'SHORT' : 'LONG'}</span></td><td className="dim">{p.strategy}</td><td>{dUtc(p.opened_at)}</td><td className="r">{qty(p.qty)}</td><td className="r">{px(p.entry_price)}</td><td className="r" style={{ color: '#fff' }}>{px(p.mark)}</td>
                 <td className="r"><span className="hc" style={heat(p.uret, 0.02)}>{pct(p.uret)}</span></td><td className={`r ${cls(p.upnl)}`}>{usd(p.upnl)}</td><td className="r dn">{px(p.stop)}</td><td className="r up">{px(p.take_profit)}</td><td className="dim">{p.time_stop_at ? `${dur(Math.max(0, p.time_stop_at - Date.now()))} left` : '—'}</td>
               </tr>))}</tbody></table>
         </div>
       )}
 
       <div className="panel" style={{ flex: 'none' }}>
-        <div className="ph"><span className="ttl">Trade journal · buy → sell</span><div className="sp"><span className="dim2">return % is net of both fees · verdict = what the review did to the strategy after this trade</span></div></div>
+        <div className="ph"><span className="ttl">Trade journal · BUY → SELL (long) · SHORT → COVER (short)</span><div className="sp"><span className="dim2">return % is net of both fees · verdict = what the review did to the strategy after this trade</span></div></div>
         <table className="t">
-          <thead><tr><th>Asset</th><th>Buy</th><th>Sell</th><th>Held</th><th>Why it sold</th><th className="r">Return</th><th className="r">P&amp;L</th><th className="r">Fees</th><th>Review</th></tr></thead>
+          <thead><tr><th>Asset</th><th>In</th><th>Out</th><th>Held</th><th>Why it closed</th><th className="r">Return</th><th className="r">P&amp;L</th><th className="r">Fees</th><th>Review</th></tr></thead>
           <tbody>
             {d.trades.length === 0 && <tr><td colSpan={9} className="dim2" style={{ padding: 12 }}>No closed trades yet.</td></tr>}
             {d.trades.map((t: any) => (
               <tr key={t.id} style={{ cursor: 'pointer' }} onClick={() => { select(t.instrument); goto('CHART'); }} title={`MFE ${pct(t.mfe)} · MAE ${pct(t.mae)} · click to chart`}>
                 <td><b className="amb">{t.asset}</b> <span className="dim2" style={{ fontSize: 10 }} title={t.strategy}>{String(t.strategy).split('@')[0].replace(/_/g, ' ')}</span></td>
-                <td><span className="b buy" style={{ marginRight: 5 }}>BUY</span><b style={{ color: '#fff' }}>{px(t.entry)}</b> <span className="dim2" title={`${qty(t.qty)} units · ${t.entryType === 'limit' ? 'limit' : 'market'} order`}>{dUtc(t.opened).slice(5)}</span></td>
-                <td><span className="b sell" style={{ marginRight: 5 }}>SELL</span><b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim2" title={`${t.exitType === 'limit' ? 'limit' : 'market'} order`}>{tUtc(t.closed, false)}</span></td>
+                <td><span className={`b ${legs(t.side).inCls}`} style={{ marginRight: 5 }}>{legs(t.side).in}</span><b style={{ color: '#fff' }}>{px(t.entry)}</b> <span className="dim2" title={`${qty(t.qty)} units · ${t.entryType === 'limit' ? 'limit' : 'market'} order`}>{dUtc(t.opened).slice(5)}</span></td>
+                <td><span className={`b ${legs(t.side).outCls}`} style={{ marginRight: 5 }}>{legs(t.side).out}</span><b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim2" title={`${t.exitType === 'limit' ? 'limit' : 'market'} order`}>{tUtc(t.closed, false)}</span></td>
                 <td className="dim">{dur(t.holdMs)}</td>
                 <td>{REASON[t.reason] ?? t.reason}</td>
                 <td className="r"><span className="hc" style={heat(t.ret, 0.01)}>{pct(t.ret)}</span></td>
@@ -142,7 +142,7 @@ export function BotPage() {
           <tbody>{d.fills.map((f: any, i: number) => (
             <tr key={i}>
               <td>{dUtc(f.ts)}:{new Date(f.ts).toISOString().slice(17, 19)}</td>
-              <td>{f.side === 'buy' ? <span className="b buy">BUY</span> : <span className="b sell">SELL</span>}</td>
+              <td><span className={`b ${fillLeg(f.side, f.intent).c}`}>{fillLeg(f.side, f.intent).t}</span></td>
               <td><b className="amb">{sym(f.instrument).replace('-USD', '')}</b></td>
               <td className="r">{qty(f.qty)}</td><td className="r" style={{ color: '#fff' }}>{px(f.price)}</td><td className="r">{usd(f.price * f.qty)}</td><td className="r dim">{usd(f.fee)}</td>
               <td className={f.liquidity === 'maker' ? 'blue' : 'dim'}>{f.liquidity ?? '—'}</td><td className="dim">{f.intent} · {f.type === 'limit' ? 'LMT' : 'MKT'}</td><td className="dim2">{f.strategy ?? '—'}</td>

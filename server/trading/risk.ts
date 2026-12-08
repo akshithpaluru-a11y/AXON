@@ -24,20 +24,21 @@ export interface RiskPolicy {
   maxCostToTarget: number;        // round-trip cost / (target - entry)
   leverage: number;               // paper default 1 (no leverage)
   limitEntryTtlMs: number;        // resting limit entries are cancelled after this (unfilled remainder)
+  allowShort: number;             // 1 = the bot may open paper shorts (sell first, buy back later); 0 = long only
 }
 
 export const DEFAULT_POLICY: RiskPolicy = {
   maxOpenPositions: 5, riskPerTradePct: 0.005, maxPositionPct: 0.15, maxAssetPct: 0.15, maxGrossExposurePct: 0.6,
   maxCorrelatedPct: 0.35, corrThreshold: 0.8, maxDailyLossPct: 0.02, maxDrawdownPct: 0.08, maxSpreadBps: 12,
   maxSlippageBps: 15, maxBookParticipation: 0.1, maxQuoteAgeMs: 5000, signalTtlMs: 90_000, cooldownMs: 15 * 60_000,
-  maxOrdersPerHour: 10, maxCostToTarget: 0.35, leverage: 1, limitEntryTtlMs: 120_000,
+  maxOrdersPerHour: 10, maxCostToTarget: 0.35, leverage: 1, limitEntryTtlMs: 120_000, allowShort: 1,
 };
 
 export interface OrderIntent {
   clientOrderId: string;
   instrumentId: string;
   asset: string;
-  side: 'buy' | 'sell';
+  side: 'buy' | 'sell';           // an entry with side 'sell' opens a short; its stop sits above and its target below
   purpose: 'entry' | 'exit';
   refPrice: number;               // for limit orders this is the limit price
   orderType?: 'market' | 'limit'; // default market
@@ -68,6 +69,7 @@ export interface RiskState {
   feeRate: number;                // taker
   makerFeeRate?: number;          // resting (limit) fills; defaults to the taker rate if absent
   sizeMult?: number;              // adaptive bet size for this strategy; clamped to (0, 1], so it can only shrink risk
+  borrowFeeRate?: number;         // shorts: modelled borrow fee per period, counted once in the cost check
 }
 
 export interface Check { name: string; pass: boolean; detail: string; value?: number; limit?: number }
@@ -77,6 +79,8 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
   const checks: Check[] = [];
   const add = (name: string, pass: boolean, detail: string, value?: number, limit?: number) => checks.push({ name, pass, detail, value, limit });
   const isExit = intent.purpose === 'exit';
+  const short = !isExit && intent.side === 'sell';
+  const borrow = short ? intent.refPrice * (s.borrowFeeRate ?? 0) : 0; // one borrow period, per unit
 
   add('kill_switch', !s.killed || isExit, s.killed ? 'kill switch engaged: new entries blocked' : 'off');
   add('mode', s.mode === 'paper', s.mode === 'paper' ? 'paper mode' : `mode ${s.mode} not permitted in this build`);
@@ -102,8 +106,9 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     add('cooldown', !lastExit || s.now - lastExit >= p.cooldownMs, lastExit ? `last exit ${Math.round((s.now - lastExit) / 60000)}m ago` : 'none');
     add('already_holding', !s.positions.some((x) => x.instrumentId === intent.instrumentId), 'one position per instrument');
 
-    const stopDist = intent.stop !== undefined ? intent.refPrice - intent.stop : NaN;
-    add('stop_defined', Number.isFinite(stopDist) && stopDist > 0, `stop distance ${Number.isFinite(stopDist) ? `${+stopDist.toPrecision(6)} (${((stopDist / intent.refPrice) * 100).toFixed(2)}%)` : 'undefined'}`);
+    if (short) add('short_allowed', p.allowShort >= 1, p.allowShort >= 1 ? 'short entry (paper only): sell now, buy back to close; borrow fee modelled' : 'shorting is off in the risk policy (allowShort = 0)');
+    const stopDist = intent.stop !== undefined ? (short ? intent.stop - intent.refPrice : intent.refPrice - intent.stop) : NaN;
+    add('stop_defined', Number.isFinite(stopDist) && stopDist > 0, `stop distance ${Number.isFinite(stopDist) ? `${+stopDist.toPrecision(6)} (${((stopDist / intent.refPrice) * 100).toFixed(2)}%)${short ? ', stop above entry' : ''}` : 'undefined'}`);
     if (Number.isFinite(stopDist) && stopDist > 0 && s.equity > 0) {
       const m = Math.min(1, Math.max(0.01, s.sizeMult ?? 1));
       if (s.sizeMult !== undefined) add('adaptive_size', true, `bet size ${(m * 100).toFixed(0)}% of normal (can only shrink risk)`, m, 1);
@@ -140,10 +145,10 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
       estFill = intent.refPrice; slipBps = 0;
       add('slippage', true, 'limit order: fills at the limit price or not at all (fill not guaranteed)');
       if (intent.target !== undefined) {
-        const roundTrip = intent.refPrice * ((s.makerFeeRate ?? s.feeRate) + s.feeRate);
-        const reward = intent.target - intent.refPrice;
+        const roundTrip = intent.refPrice * ((s.makerFeeRate ?? s.feeRate) + s.feeRate) + borrow;
+        const reward = short ? intent.refPrice - intent.target : intent.target - intent.refPrice;
         const ratio = reward > 0 ? roundTrip / reward : Infinity;
-        add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance (maker in, taker out)`, ratio, p.maxCostToTarget);
+        add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance (maker in, taker out${short ? ', plus borrow' : ''})`, ratio, p.maxCostToTarget);
       }
     } else if (!isExit && qty > 0) {
       const levels = intent.side === 'buy' ? book.asks : book.bids;
@@ -155,10 +160,10 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
         slipBps = (Math.abs(w.avg - mid) / mid) * 1e4;
         add('slippage', slipBps <= p.maxSlippageBps, `est. slippage ${slipBps.toFixed(2)} bps vs mid`, slipBps, p.maxSlippageBps);
         if (intent.target !== undefined) {
-          const roundTrip = w.avg * s.feeRate * 2 + (w.avg - mid) * 2;
-          const reward = intent.target - w.avg;
+          const roundTrip = w.avg * s.feeRate * 2 + Math.abs(w.avg - mid) * 2 + borrow;
+          const reward = short ? w.avg - intent.target : intent.target - w.avg;
           const ratio = reward > 0 ? roundTrip / reward : Infinity;
-          add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance`, ratio, p.maxCostToTarget);
+          add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance${short ? ' (plus borrow)' : ''}`, ratio, p.maxCostToTarget);
         }
       } else {
         add('liquidity', false, 'visible book cannot fill the order size');

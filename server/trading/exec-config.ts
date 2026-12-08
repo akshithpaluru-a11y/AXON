@@ -5,4 +5,12 @@ export const EXEC = {
   takerFee: Number(process.env.AXON_TAKER_FEE ?? 0.0025),
   makerFee: Number(process.env.AXON_MAKER_FEE ?? 0.0015),
   orderStyle: (process.env.AXON_ORDER_STYLE === 'market' ? 'market' : 'limit') as 'market' | 'limit',
+  // ASSUMPTION for paper shorts: borrowing the coin costs this fraction of the entry notional when the short opens
+  // and again every 4 hours it stays open (shaped like a margin venue's rollover fee). Set it to your venue's rate.
+  borrowFeePer4h: Number(process.env.AXON_BORROW_FEE_4H ?? 0.0002),
 };
+
+export const BORROW_PERIOD_MS = 4 * 3600_000;
+/** Modelled borrow cost of a short: one period at open plus one per full 4 h held. */
+export const borrowFee = (entryNotional: number, heldMs: number, rate = EXEC.borrowFeePer4h) =>
+  entryNotional * rate * (1 + Math.floor(Math.max(0, heldMs) / BORROW_PERIOD_MS));

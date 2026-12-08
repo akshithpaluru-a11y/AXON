@@ -8,7 +8,7 @@ const cfg: BtConfig = { feeRate: 0, slippageBps: 0, riskPct: 0.01, maxPositionPc
 const flat = (n: number, p = 100): Candle[] => Array.from({ length: n }, (_, i) => ({ t: i * 300_000, o: p, h: p + 0.5, l: p - 0.5, c: p, v: 1 }));
 // fires once, on the bar at index `at`, with fixed stop/target
 const once = (at: number, stop: number, target: number, maxBars = 50): StrategyDef => ({
-  id: 't', version: '0', name: 't', tf: '5m', description: '', regimes: [], defaults: {}, grid: {}, minBars: 1,
+  id: 't', version: '0', name: 't', tf: '5m', description: '', regimes: [], direction: 'long', defaults: {}, grid: {}, minBars: 1,
   evaluate: (w) => (w[w.length - 1].t === at * 300_000 ? { direction: 'long', ref: w[w.length - 1].c, stop, target, maxBars, rationale: '', evidence: [], barTime: w[w.length - 1].t } : null),
 });
 
