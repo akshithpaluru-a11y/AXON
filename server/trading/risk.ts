@@ -138,17 +138,20 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     }
     if (!isExit && qty > 0 && isLimit) {
       // A resting order takes no liquidity: size it against the depth it joins, assume no slippage, and say plainly
-      // that the fill is not guaranteed. Costs: maker fee in, taker fee out (exits by stop are market orders).
+      // that the fill is not guaranteed. The cost check prices the trade's WINNING path, which is what the target
+      // distance pays for: maker fee in, and maker fee out, because in limit style the take-profit rests as a limit
+      // order (paper engine placeTarget; backtester target fills). Stops are market orders, but they are the loss path.
       const levels = intent.side === 'buy' ? book.bids : book.asks;
       const sideDepth = levels.filter((l) => Math.abs(l.p - mid) / mid <= 0.005).reduce((a, l) => a + l.p * l.s, 0);
       add('book_participation', sideDepth > 0 && notional / sideDepth <= p.maxBookParticipation, `order ${(notional / Math.max(sideDepth, 1) * 100).toFixed(1)}% of resting depth it joins within 50 bps`, notional / Math.max(sideDepth, 1), p.maxBookParticipation);
       estFill = intent.refPrice; slipBps = 0;
       add('slippage', true, 'limit order: fills at the limit price or not at all (fill not guaranteed)');
       if (intent.target !== undefined) {
-        const roundTrip = intent.refPrice * ((s.makerFeeRate ?? s.feeRate) + s.feeRate) + borrow;
+        const maker = s.makerFeeRate ?? s.feeRate;
+        const roundTrip = intent.refPrice * (maker + maker) + borrow;
         const reward = short ? intent.refPrice - intent.target : intent.target - intent.refPrice;
         const ratio = reward > 0 ? roundTrip / reward : Infinity;
-        add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance (maker in, taker out${short ? ', plus borrow' : ''})`, ratio, p.maxCostToTarget);
+        add('cost_vs_target', ratio <= p.maxCostToTarget, `round-trip cost ${(ratio * 100).toFixed(0)}% of target distance (maker in, maker take-profit out${short ? ', plus borrow' : ''})`, ratio, p.maxCostToTarget);
       }
     } else if (!isExit && qty > 0) {
       const levels = intent.side === 'buy' ? book.asks : book.bids;

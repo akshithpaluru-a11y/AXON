@@ -316,3 +316,13 @@ table.t.guide-keys td:first-child { white-space: nowrap; width: 1%; padding-righ
 .ready { display: grid; grid-template-columns: 110px repeat(5, minmax(0, 1fr)); gap: 0; }
 .ready-verdict { padding: 8px 12px; border-right: 1px solid #111; }
 .ready-row { padding: 7px 12px; border-right: 1px solid #111; min-width: 0; }
+
+/* While you were away (BOT) */
+.away-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 0.7fr)) minmax(0, 1.6fr); gap: 0; }
+.away-grid > div { padding: 8px 12px; border-right: 1px solid #111; min-width: 0; }
+.away-why { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: #c9d3de; margin-top: 3px; }
+.away-why b { color: #ffa21a; }
+.away-list { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; border-top: 1px solid #111; border-right: none !important; }
+.away-trade { cursor: pointer; font-size: 11px; padding: 2px 6px; border: 1px solid #1c232c; background: #0a0d11; }
+.away .seg-b { cursor: pointer; padding: 1px 7px; font-size: 10.5px; color: #8f9cab; border: 1px solid #1c232c; margin-left: 4px; }
+.away .seg-b.on { color: #000; background: #ffa21a; border-color: #ffa21a; }

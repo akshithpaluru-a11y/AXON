@@ -1,6 +1,6 @@
 // BOT: how the trading bot is doing. Account return, every buy and sell, % per trade, the per-trade strategy review
 // (keep / improve / retire) and controls. All numbers come from the paper ledger; nothing here is estimated.
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { usePoll, useStore, select, goto } from '../lib/store';
 import { post } from '../lib/api';
 import { px, pct, usd, cls, qty, dUtc, tUtc, heat, ok, sym, num, legs, fillLeg } from '../lib/fmt';
@@ -60,6 +60,7 @@ export function BotPage() {
         </div>
       </div>
 
+      <AwayReport />
       <Readiness d={d} />
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 6, height: 210, flex: 'none' }}>
@@ -181,6 +182,48 @@ function Readiness({ d }: { d: any }) {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** "While you were away": what the bot did since you last had BOT open (or the last 8 / 24 hours). */
+const SEEN_KEY = 'axon.bot.lastSeen';
+function AwayReport() {
+  const [since, setSince] = useState<number>(() => {
+    const last = Number(localStorage.getItem(SEEN_KEY));
+    return last && last < Date.now() - 10 * 60_000 ? last : Date.now() - 8 * 3600_000;
+  });
+  const [mode, setMode] = useState<'visit' | '8h' | '24h'>(() => (Number(localStorage.getItem(SEEN_KEY)) < Date.now() - 10 * 60_000 && Number(localStorage.getItem(SEEN_KEY)) ? 'visit' : '8h'));
+  useEffect(() => { // remember when you were last here, so the next visit reports from that moment
+    const mark = () => localStorage.setItem(SEEN_KEY, String(Date.now()));
+    const t = setInterval(mark, 60_000);
+    window.addEventListener('beforeunload', mark);
+    return () => { clearInterval(t); window.removeEventListener('beforeunload', mark); mark(); };
+  }, []);
+  const { data: r } = usePoll<any>(`/bot/since?ts=${Math.floor(since)}`, 30_000);
+  const pick = (m: '8h' | '24h') => { setMode(m); setSince(Date.now() - (m === '8h' ? 8 : 24) * 3600_000); };
+  const chg = r?.change ?? null;
+  const chgPct = r?.equityThen ? chg / r.equityThen : null;
+  return (
+    <div className="panel away" style={{ flex: 'none' }}>
+      <div className="ph"><span className="ttl">While you were away · since {dUtc(since).slice(5)}Z ({dur(Date.now() - since)})</span>
+        <div className="sp">
+          <span className={`seg-b ${mode === 'visit' ? 'on' : ''}`} style={{ opacity: mode === 'visit' ? 1 : 0.5 }}>last visit</span>
+          <span className={`seg-b ${mode === '8h' ? 'on' : ''}`} onClick={() => pick('8h')}>8h</span>
+          <span className={`seg-b ${mode === '24h' ? 'on' : ''}`} onClick={() => pick('24h')}>24h</span>
+        </div></div>
+      {!r ? <div className="dim2" style={{ padding: 10 }}>loading…</div> : (
+        <div className="away-grid">
+          <div><div className="k-lbl">Account</div><div className={`big-num ${cls(chg)}`} style={{ fontSize: 20 }}>{chg != null ? usd(chg) : '—'}</div><div className="dim2">{chgPct != null ? pct(chgPct) : 'no snapshot yet'}</div></div>
+          <div><div className="k-lbl">Trades</div><div className="big-num" style={{ fontSize: 20 }}>{r.trades.opened}</div><div className="dim2">opened{r.trades.shorts ? ` · ${r.trades.shorts} short` : ''} · {r.open} open now</div></div>
+          <div><div className="k-lbl">Closed</div><div className="big-num" style={{ fontSize: 20 }}><span className="up">{r.trades.wins}W</span> <span className="dn">{r.trades.losses}L</span></div><div className={cls(r.trades.pnl)}>{usd(r.trades.pnl)} realized</div></div>
+          <div><div className="k-lbl">Signals</div><div className="big-num" style={{ fontSize: 20 }}>{r.signals}</div><div className="dim2">{r.candidates?.ordered ?? 0} passed every check</div></div>
+          <div style={{ minWidth: 0 }}><div className="k-lbl">Why it didn&apos;t trade more</div>
+            <div className="away-why">{r.notTraded.length ? r.notTraded.slice(0, 5).map((w: any) => <span key={w.reason}><b>{w.n}</b> {w.reason}</span>) : <span className="dim2">nothing was turned down</span>}</div></div>
+          {r.trades.list.length > 0 && <div className="away-list">{r.trades.list.map((t: any) => (
+            <span key={t.id} className="away-trade" onClick={() => goto('TRADES')} title={`${t.strategy} · ${String(t.reason).replace(/_/g, ' ')}`}>
+              <span className={`b ${legs(t.side).inCls}`}>{legs(t.side).in}</span> <b className="amb">{t.asset}</b> <b className={cls(t.pnl)}>{usd(t.pnl)}</b></span>))}</div>}
+        </div>)}
     </div>
   );
 }

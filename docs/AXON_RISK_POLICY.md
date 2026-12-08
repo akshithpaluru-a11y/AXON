@@ -50,7 +50,7 @@ failure. RISK shows recent decisions and rejection counts by check; ALPHA shows 
 | `spread` | entries | Spread above limit |
 | `limit_price` | limit entries | Post-only violated: a buy limit at or above the best ask (it would take liquidity), or a limit price that differs from the reference price |
 | `book_participation`, `slippage`, `liquidity` | entries | Order too large for visible depth, or the book cannot fill it. For a limit order, participation is measured against the bid depth it joins, and slippage passes because it fills at its price or not at all |
-| `cost_vs_target` | entries | Costs consume too much of the expected move (limit entry: maker fee in, taker fee out) |
+| `cost_vs_target` | entries | Costs consume too much of the expected move. Priced on the winning path: limit style pays the maker fee in and the maker fee out (the take-profit rests as a limit); market style pays taker both ways plus the spread |
 
 Sizing: `qty = min(equity × riskPerTradePct / (ref − stop), equity × maxPositionPct × leverage / ref)`.
 That size is then multiplied by the strategy's adaptive bet size (`server/trading/adaptive.ts`, adaptive-v1), which

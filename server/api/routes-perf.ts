@@ -146,3 +146,38 @@ get('/bot/trade/:id', (_r, p) => {
   };
 });
 void pj;
+
+/**
+ * "While you were away": everything the bot did since a moment (default: 8 hours ago). All counts come from the
+ * ledger and the candidate log; nothing is estimated.
+ */
+get('/bot/since', (_r, _p, url) => {
+  const db = getDb();
+  const t = now();
+  const since = qn(url, 'ts', t - 8 * 3600_000, t - 30 * 86_400_000, t);
+  const eqThen = (db.query(`SELECT equity FROM equity_snapshots WHERE mode='paper' AND ts>=? ORDER BY ts LIMIT 1`).get(since) as { equity: number } | null)?.equity
+    ?? (db.query(`SELECT equity FROM equity_snapshots WHERE mode='paper' AND ts<? ORDER BY ts DESC LIMIT 1`).get(since) as { equity: number } | null)?.equity ?? null;
+  const eqNow = paper.equity().equity;
+  const closed = db.query(`SELECT id, asset, side, strategy, realized_pnl AS pnl, exit_reason AS reason, closed_at FROM positions WHERE mode='paper' AND status='closed' AND closed_at>=? ORDER BY closed_at DESC`).all(since) as any[];
+  const opened = (db.query(`SELECT COUNT(*) AS n FROM positions WHERE mode='paper' AND opened_at>=?`).get(since) as { n: number }).n;
+  const shorts = (db.query(`SELECT COUNT(*) AS n FROM positions WHERE mode='paper' AND opened_at>=? AND side='short'`).get(since) as { n: number }).n;
+  const signals = (db.query(`SELECT COUNT(*) AS n FROM signals WHERE ts>=?`).get(since) as { n: number }).n;
+  const byStatus = Object.fromEntries((db.query(`SELECT status, COUNT(*) AS n FROM candidates WHERE ts>=? GROUP BY status`).all(since) as any[]).map((r) => [r.status, r.n]));
+  // why signals did not become trades: the scoring reject, or the first failed risk check
+  const why = new Map<string, number>();
+  for (const c of db.query(`SELECT c.status, c.score, c.reasons, o.reject_reason FROM candidates c LEFT JOIN orders o ON o.id=c.order_id WHERE c.ts>=? AND c.status IN ('rejected','risk_rejected','expired')`).all(since) as any[]) {
+    let k: string;
+    if (c.status === 'risk_rejected') k = `risk: ${String(c.reject_reason ?? 'unknown').split(':')[0].replace(/_/g, ' ')}`;
+    else if (c.status === 'expired') k = 'signal expired';
+    else { const r = pj<any>(c.reasons, {})?.reject; k = !r || r.startsWith('score') ? `score below ${SCORE_THRESHOLD}` : r.startsWith('regime_mismatch') ? 'wrong market regime' : r.split(':')[0].replace(/_/g, ' '); }
+    why.set(k, (why.get(k) ?? 0) + 1);
+  }
+  const wins = closed.filter((c) => c.pnl > 0).length;
+  const lastSnap = (db.query(`SELECT MAX(ts) AS ts FROM equity_snapshots WHERE mode='paper'`).get() as { ts: number | null }).ts;
+  return {
+    since, now: t, equityThen: eqThen, equityNow: eqNow, change: eqThen != null ? eqNow - eqThen : null,
+    trades: { opened, shorts, closed: closed.length, wins, losses: closed.length - wins, pnl: closed.reduce((a, c) => a + (c.pnl ?? 0), 0), list: closed.slice(0, 12) },
+    signals, candidates: byStatus, notTraded: [...why.entries()].sort((a, b) => b[1] - a[1]).map(([reason, n]) => ({ reason, n })),
+    open: paper.positions.size, lastSnapshot: lastSnap, barsSinceBoot: evalStats.bars, lastEval: evalStats.lastAt || null,
+  };
+});
