@@ -4,6 +4,7 @@ import { post } from '../lib/api';
 import { px, pct, usd, cls, num, tUtc, dUtc, bps, sym, qty, ok } from '../lib/fmt';
 import { Card, Badge, OrderBadge, OrderType } from '../components/Layout';
 import { MiniChart } from '../components/MiniChart';
+import { AlpacaPanel } from '../components/AlpacaPanel';
 
 export function ExecPage() {
   const tick = useStore((s) => s.ordersTick);
@@ -15,7 +16,7 @@ export function ExecPage() {
   const slip = fills.map((o: any) => o.slippage_bps).filter(ok);
   const lat = fills.map((o: any) => o.latency_ms).filter(ok).sort((a: number, b: number) => a - b);
   return (
-    <div className="grid" style={{ gridTemplateColumns: '1fr 360px', height: '100%', padding: 6 }}>
+    <div className="grid" style={{ gridTemplateColumns: '1fr 360px', gridTemplateRows: 'minmax(0, 1fr) auto', height: '100%', padding: 6 }}>
       <Card title="Paper execution" right={<span className="dim2">{fills.length} entry fills · avg slippage {slip.length ? bps(slip.reduce((a: number, b: number) => a + b, 0) / slip.length) : '—'} · latency p50 {lat.length ? `${lat[Math.floor(lat.length / 2)]}ms` : '—'}</span>} bodyStyle={{ padding: 0 }}>
         {acct && <div className="dim2" style={{ padding: '4px 8px', borderBottom: '1px solid var(--line)' }}>
           Entries: <span className="blue">{acct.orderStyle === 'limit' ? 'LIMIT, post-only at the bid; take-profit rests' : 'MARKET'}</span> · fees maker {pct(acct.makerFee, 2, false)} / taker {pct(acct.takerFee, 2, false)} (assumed) · {acct.working.length} resting order{acct.working.length === 1 ? '' : 's'}
@@ -54,6 +55,7 @@ export function ExecPage() {
           </div>
         )}
       </Card>
+      <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><AlpacaPanel /></div>
     </div>
   );
 }

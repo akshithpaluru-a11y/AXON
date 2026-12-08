@@ -30,12 +30,13 @@ Status key: **Verified**: exercised by a test or observed working against live d
 | 22 | Idempotent orders, restart recovery | Verified | `tests/paper.test.ts`: duplicate client id → no second order; in-flight orders cancelled with `restart_recovery`; open positions reload after restart |
 | 22a | Full paper trade lifecycle, partial fills, reconciliation | Verified | `tests/paper-lifecycle.test.ts` (9 tests) and a live run: `scripts/prove-paper-trade.ts` filled and exited a BTC-USD paper trade on the live Coinbase book; ledger reconciled |
 | 22b | Limit orders (post-only entry, resting take-profit) | Verified | `tests/paper-limit.test.ts` (13 tests, mutation-checked) and a live run: `scripts/prove-paper-trade.ts --limit` rested at the bid, was filled by a real trade-through, and the ledger reconciled |
+| 22c | Alpaca paper mirror (optional) | Implemented | `tests/alpaca-mirror.test.ts` (8 tests against a fake Alpaca API; 6 mutations caught): paper endpoint and paper account only, passive entry price, increments, skips coins held outside AXON, follows AXON's cancels and exits, restart cleans up only its own orders, keys never exposed. **Not yet run against the real Alpaca API**: no keys on this machine |
 | 23 | 1–5 trades/hour target, never forced | Verified | Observed live: 11 candidates, 9 rejected (score < 60 or regime mismatch), 2 refused by the gate (ATOM order would be 252% of visible depth). Zero trades placed, none forced |
 | 24 | Loading screen from real readiness checks | Verified | 18 boot checks with timings; degraded entry allowed with warnings |
 | 25 | Keyboard shortcuts and command palette | Implemented | ⌘K palette, `/` command line, Alt shortcuts |
 | 26 | Resizable, collapsible panels | Implemented | Splitters persisted in localStorage; collapsed rails |
 | 27 | Local API security | Verified | `tests/api-security.test.ts`: header + local-origin checks, rate limit, JSON never emits NaN |
-| 28 | No secrets in the frontend | Verified | No exchange credentials exist; optional LLM key is read server-side only and never returned by the API |
+| 28 | No secrets in the frontend | Verified | No live exchange credentials exist. The optional LLM key and Alpaca paper keys are read server-side only; `tests/alpaca-mirror.test.ts` checks the Alpaca keys appear in no API output, log, audit entry or database row |
 | 29 | Options page | Blocked | No US-accessible options source |
 | 30 | Calendar page | Blocked | No calendar provider |
 | 31 | On-chain / whale wallets | Blocked | No on-chain provider; WHALE shows exchange large prints only |

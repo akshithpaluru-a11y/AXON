@@ -66,6 +66,17 @@ const MIGRATIONS: string[] = [
 
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
   `,
+  // 2: broker mirror (Alpaca paper). A "cycle" is one AXON entry decision and everything the mirror did for it.
+  `
+  CREATE TABLE broker_orders (id TEXT PRIMARY KEY, ts INTEGER, broker TEXT, cycle_id TEXT, role TEXT, axon_order_id TEXT, position_id TEXT,
+    client_order_id TEXT, broker_order_id TEXT, symbol TEXT, side TEXT, type TEXT, qty REAL, limit_price REAL, status TEXT,
+    filled_qty REAL, filled_avg_price REAL, error TEXT, expires_at INTEGER, updated_at INTEGER);
+  CREATE INDEX broker_orders_ts ON broker_orders(ts);
+  CREATE INDEX broker_orders_cycle ON broker_orders(cycle_id);
+  CREATE INDEX broker_orders_status ON broker_orders(status);
+  CREATE TABLE broker_symbols (broker TEXT NOT NULL, symbol TEXT NOT NULL, instrument TEXT, state TEXT, cycle_id TEXT, since INTEGER, note TEXT,
+    updated_at INTEGER, PRIMARY KEY (broker, symbol));
+  `,
 ];
 
 export type DB = Database;

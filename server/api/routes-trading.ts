@@ -16,13 +16,15 @@ import { llmStatus, llmUsage } from '../agents/llm';
 import { krakenStats } from '../adapters/kraken';
 import { barStats } from '../analytics/bars';
 import { boot } from '../boot';
+import { alpacaMirror, mirrorComparison, recentBrokerOrders } from '../broker/mirror';
 
 const ACTOR = 'operator';
 
 get('/boot', () => boot.snapshot());
 get('/system', () => ({
   asOf: now(), mode: paper.mode, uptimeMs: now() - boot.startedAt,
-  live: { available: false, reason: 'Live trading is not implemented in this build. No code path places real orders and no exchange credentials are accepted.' },
+  live: { available: false, reason: "Live trading is not implemented in this build. No code path places real orders. The only credentials accepted are optional Alpaca PAPER keys, used solely against Alpaca's paper endpoint." },
+  alpaca: { state: alpacaMirror.state, reason: alpacaMirror.reason },
   llm: llmStatus(), llmUsage, http: httpStats, krakenBook: krakenStats, bars: barStats, research: researchStats,
   paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, makerFee: PAPER_CONFIG.makerFee, feeNote: 'assumptions; override with AXON_TAKER_FEE / AXON_MAKER_FEE', latencyMs: PAPER_CONFIG.latencyMs, orderStyle: PAPER_CONFIG.orderStyle,
     fillModel: PAPER_CONFIG.orderStyle === 'limit' ? 'post-only limit entries rest at the live best bid and fill only from real trades (queue model); stops and time stops walk the live L2 book' : 'market orders walk the live Coinbase L2 book after simulated latency' },
@@ -81,6 +83,12 @@ function rejectionHistogram() {
 post('/risk/policy', async (req) => { const b = await body(req); return paper.updatePolicy(b.patch ?? {}, ACTOR, String(b.note ?? '').slice(0, 200)); });
 post('/risk/kill', async (req) => { const b = await body(req); paper.setKill(!!b.on, ACTOR); return { killed: paper.killed }; });
 post('/risk/flatten', async () => paper.flattenAll(ACTOR));
+
+// ---------- Alpaca paper mirror (keys never leave the server; none of these fields contain them) ----------
+const mirrorOn = () => alpacaMirror.state !== 'off' && alpacaMirror.state !== 'no_keys';
+get('/broker/alpaca', (_r, _p, url) => ({ asOf: now(), ...alpacaMirror.status(),
+  comparison: mirrorOn() ? mirrorComparison(qn(url, 'limit', 30, 1, 200)) : [],
+  orders: mirrorOn() ? recentBrokerOrders(50) : [] }));
 
 // ---------- paper ----------
 get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash,

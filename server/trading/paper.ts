@@ -281,6 +281,7 @@ class PaperEngine {
       queueAhead: this.queueAt(p.instrument, 'sell', p.take_profit), activeAt: now() + PAPER_CONFIG.latencyMs, expiresAt: null, positionId: p.id };
     this.working.set(orderId, w);
     this.transition(orderId, 'submitted', 'working', `resting; ${w.queueAhead === null ? 'queue unknown: fills only on trade-through or cross' : `queue ahead ${w.queueAhead}`}`);
+    paperBus.emit('order', this.order(orderId));
   }
 
   /** Feed every live trade here. Fills resting orders per the conservative model at the top of this file. */

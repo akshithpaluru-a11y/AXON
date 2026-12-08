@@ -105,7 +105,37 @@ run either. Bar data has no queue or prints, so the limit model there is cruder 
 
 One way it is optimistic: a fill anywhere in the next 5 minutes counts, although the live order is cancelled after 2.
 
+## Alpaca paper mirror (optional)
+
+With Alpaca **paper** keys in `.env`, AXON copies its own paper decisions to an Alpaca paper account, so the same
+decisions get a second, independent fill from a real broker's paper system. AXON's ledger stays the source of truth:
+the mirror never decides anything, and nothing it sees feeds back into AXON's risk gate or positions.
+
+Safety rails:
+- The trading endpoint is the constant `https://paper-api.alpaca.markets`. If `APCA_API_BASE_URL` points anywhere
+  else the mirror refuses to start. It also refuses any account whose number does not start with `PA` (paper).
+- Keys are read server-side and sent only as request headers to Alpaca's paper and market-data hosts. No API
+  response, log line, audit entry or database row contains them.
+- The mirror only touches coins it opened. It skips, with a recorded reason, any coin the account already holds
+  from outside AXON, and it never sells more than it bought.
+- On restart it cancels only its own open orders (client ids starting `axon-`) and flattens only coins it opened
+  that AXON no longer holds.
+
+What it does:
+- **Entry.** Same quantity, rounded down to Alpaca's increment. A limit entry rests at the lower of AXON's limit and
+  Alpaca's best bid, so it is passive on Alpaca too. It is cancelled when AXON's entry is cancelled or expires, or
+  after the same TTL. A market entry is sent as a market order. It skips when the coin is not tradable on Alpaca,
+  is below the minimum size, or buying power is short.
+- **Take-profit.** While AXON has a resting take-profit, Alpaca rests a limit sell at the same target for what the
+  Alpaca position holds. Alpaca takes crypto fees in the coin received, so that is slightly less than was bought.
+- **Exit.** When AXON's position closes for any reason (stop, time stop, take-profit, flatten), or AXON holds nothing
+  in that coin, the mirror cancels its open orders there and sells what it bought at market.
+
+Alpaca's paper fills are themselves simulated (by Alpaca), so the comparison on EXEC is between two paper fill
+models, not real executions. Gross P&L there is price-only, before fees, for both.
+
 ## Live trading
 
-Not implemented. There is no code path that sends an order to an exchange and no place to enter exchange keys.
+Not implemented. There is no code path that sends an order to an exchange with real money. The only keys AXON
+accepts are the optional Alpaca paper keys above, which cannot reach a live account.
 `/api/system` reports live trading as unavailable with the reason.

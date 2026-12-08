@@ -1,7 +1,7 @@
 # AXON engineering report
 
 Build date: 2026-12-07. Scope: the AXON master prompt, the visual reference book and `Axon.Main`.
-Codebase: ~8,700 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 94 tests.
+Codebase: ~9,500 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 102 tests.
 
 ## Summary
 
@@ -62,6 +62,7 @@ where research should look next.
 | Paper ledger | Idempotent client order ids, persisted rejection reasons, restart recovery cancels in-flight orders, policy changes need a reason |
 | Full trade lifecycle | 9 tests on a fixture book: entry fill, target, stop, time stop, exit retry after a stale book, partial entry and partial exit, kill switch + flatten, restart with open positions, ledger reconciliation. Plus the live proof run above |
 | Limit orders | 13 tests: post-only rejection, queue position (pre-activation, buy-side and unknown-side prints ignored), overflow fill, trade-through, book cross, resting take-profit (a touch is not a fill), stop cancelling the take-profit, expiry with and without a partial fill, reserved exposure, kill switch, restart re-placing take-profits, fee-complete ledger. Mutation checks: crediting the queue, removing trade-through fills, or letting unknown-side prints fill each fail the suite. Plus the live `--limit` run above |
+| Alpaca paper mirror | 8 tests against a fake Alpaca API: refuses non-paper endpoints and accounts, rests entries at min(AXON limit, Alpaca bid), rounds to Alpaca increments, skips coins held outside AXON, cancels with AXON, take-profit sized to what Alpaca holds, cancel + close when AXON exits, restart cancels only its own orders, keys never exposed. 6 mutations each fail the suite. Not yet run against the real API (no keys on this machine) |
 | Backtester | Next-bar-open entries, stop-first ordering, gap fills, two-leg fees, no lookahead; mutation check confirmed. Limit entries: 6 tests (touch is not a fill, trade-through fills at the limit, expiry, no target credit on the fill bar, maker take-profit on trade-through only, gap fills); 6 mutations each fail the suite |
 | News and memory | Sanitization, injected instructions inert, link filtering, ambiguous tickers; point-in-time memory excludes future outcomes |
 | API security | Loopback bind, client header and local-origin checks, rate limit, NaN-safe JSON |

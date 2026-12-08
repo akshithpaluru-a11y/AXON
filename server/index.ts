@@ -19,6 +19,7 @@ import { seedMinuteStores, reconcileMinutes } from './market/candles';
 import { startHeatmapRecorder } from './market/flow';
 import { startAlerts } from './market/alerts';
 import { paper } from './trading/paper';
+import { alpacaMirror } from './broker/mirror';
 import { seedStrategies, listStrategies, runResearch } from './trading/research';
 import { agents } from './agents/runtime';
 import { A01, A02, A04 } from './agents/intel-agents';
@@ -48,6 +49,7 @@ const CHECKS: [string, string][] = [
   ['news', 'News feeds (RSS)'],
   ['strategies', 'Strategy registry'],
   ['sandbox', 'Research sandbox (worker self-test)'],
+  ['alpaca', 'Alpaca paper broker (optional mirror)'],
   ['agents', 'Agent runtime'],
   ['llm', 'LLM synthesis (optional)'],
   ['onchain', 'On-chain provider'],
@@ -153,6 +155,15 @@ async function main() {
     const t0 = now();
     const r = await runResearch({ kind: 'backtest', bars: b, strategyId: 'trend_pullback' }, 30_000);
     return ['ok', `worker backtest on ${b.length} bars in ${now() - t0}ms (${r.metrics.trades} trades); isolated, no network`];
+  });
+
+  // Before the agents start, so the mirror sees their first decisions.
+  await boot.run('alpaca', async () => {
+    await alpacaMirror.start();
+    const st = alpacaMirror.status();
+    if (st.state === 'ready') return ['ok', `${st.reason}; equity $${st.account?.equity.toFixed(2)}, crypto ${st.account?.cryptoStatus ?? 'unknown'}`];
+    if (st.state === 'off' || st.state === 'no_keys') return ['blocked', st.reason];
+    return ['fail', st.reason];
   });
 
   await boot.run('agents', async () => {

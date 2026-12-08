@@ -18,6 +18,9 @@ npm install
 npm start
 ```
 
+Optional: to mirror AXON's paper trades to your Alpaca paper account, copy `.env.example` to `.env`, add your Alpaca
+**paper** API keys, and restart.
+
 Then open http://127.0.0.1:7340. The loading screen shows real readiness checks (database, each feed, bars,
 agents); enter the terminal once they pass or continue in degraded mode.
 
@@ -33,7 +36,7 @@ npm run dev
 |---|---|
 | `npm start` | Build the UI and serve UI + API on 127.0.0.1:7340 |
 | `npm run dev` | Server + Vite dev server with proxy |
-| `npm test` | 94 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, full trade lifecycle, limit orders (queue model, trade-through, expiry, resting take-profit), backtester (market and limit entries), news/memory, API security |
+| `npm test` | 102 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, full trade lifecycle, limit orders (queue model, trade-through, expiry, resting take-profit), backtester (market and limit entries), Alpaca paper mirror (against a fake Alpaca API), news/memory, API security |
 | `bun run scripts/prove-paper-trade.ts` | One complete paper trade on the live Coinbase BTC-USD book (gate → fill → time-stop exit → ledger check) in an isolated database under `data/proof/`. Add `--limit` for a resting post-only entry filled only by real trades |
 | `bun run scripts/compare-entry-styles.ts [days]` | Walk-forward every strategy on real Coinbase 5m history with market entries and with limit entries, side by side (isolated candle cache under `data/proof/`; slow, several minutes per asset) |
 | `npm run typecheck` | Strict TypeScript over server, shared, web, tests |
@@ -49,6 +52,8 @@ npm run dev
 | `AXON_ORDER_STYLE` | `limit` | Paper entries: `limit` (post-only at the bid, resting take-profit) or `market`. Backtests and A08 walk-forwards use the same style by default |
 | `AXON_MAKER_FEE` | 0.0015 | Maker-fee assumption (15 bps) for resting limit fills, paper and backtests |
 | `AXON_TAKER_FEE` | 0.0025 | Taker-fee assumption (25 bps) for market fills, paper and backtests |
+| `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` | unset | Optional Alpaca **paper** keys. When set, AXON mirrors its paper decisions to your Alpaca paper account and compares the fills (EXEC page). Paper endpoint and paper accounts only; see `.env.example` |
+| `AXON_ALPACA` | unset | `off` keeps the Alpaca mirror off even when keys are present |
 | `ANTHROPIC_API_KEY` | unset | Optional. Enables LLM-written briefs; without it briefs are deterministic |
 | `AXON_LLM_MODEL` | `claude-haiku-5-5` | Model for briefs when the key is set |
 | `AXON_DEBUG` | unset | Verbose logging |
