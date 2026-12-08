@@ -106,6 +106,17 @@ function SignalField() {
   return <canvas ref={ref} className="intro-field" />;
 }
 
+function awayLine(a: any) {
+  const h = (a.now - a.since) / 3600_000;
+  const span = h >= 1 ? `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m` : `${Math.round(h * 60)}m`;
+  const t = a.trades ?? {};
+  const n = (t.opened ?? 0) + (t.closed ?? 0);
+  if (!n) return `While you were away (${span}): no trades. ${a.signals ?? 0} signals checked, none passed every risk check.`;
+  const pnl = t.pnl ?? 0;
+  const money = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
+  return `While you were away (${span}): ${t.opened ?? 0} opened, ${t.closed ?? 0} closed (${t.wins ?? 0}W ${t.losses ?? 0}L), ${money} realized · ${a.signals ?? 0} signals checked.`;
+}
+
 export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () => void }) {
   const boot = useStore((s) => s.boot);
   const ws = useStore((s) => s.wsConnected);
@@ -122,6 +133,13 @@ export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () =>
 
   useEffect(() => { let raf = 0; const f = () => { setT(performance.now() - t0.current); raf = requestAnimationFrame(f); }; raf = requestAnimationFrame(f); return () => cancelAnimationFrame(raf); }, []);
   useEffect(() => { api<any>('/bot/summary').then(setBot).catch(() => {}); api<any>('/broker/alpaca').then(setAlp).catch(() => {}); }, [boot?.ready]);
+  // what the bot did since you last had BOT open (only if that was over 30 minutes ago)
+  const [away, setAway] = useState<any>(null);
+  useEffect(() => {
+    const last = Number(localStorage.getItem('axon.bot.lastSeen'));
+    if (!last || Date.now() - last < 30 * 60_000) return;
+    api<any>(`/bot/since?ts=${Math.floor(last)}`).then(setAway).catch(() => {});
+  }, [boot?.ready]);
 
   const checks = boot?.checks ?? [];
   const done = checks.filter((c) => !['pending', 'running'].includes(c.status)).length;
@@ -173,7 +191,7 @@ export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () =>
             <span className={`w ${at(1800)}`}>Welcome</span>{' '}
             <span className={`w name ${at(2050)}`}>{name}</span>
           </div>
-          <div className={`intro-sub ${at(2500)}`}>Your desk is live. Markets, strategies and the paper book are loading below.</div>
+          <div className={`intro-sub ${at(2500)}`}>{away ? awayLine(away) : 'Your desk is live. Markets, strategies and the paper book are loading below.'}</div>
         </div>
       </div>
 
