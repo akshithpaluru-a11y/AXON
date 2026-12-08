@@ -13,6 +13,7 @@ import { ago } from './lib/fmt';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toasts } from './components/Toasts';
 import { NAV_GROUPS } from './components/Brand';
+import { CmdBar } from './components/CmdBar';
 
 const Pages = lazy(() => import('./pages/Pages'));
 
@@ -33,7 +34,6 @@ function Terminal({ reveal = false }: { reveal?: boolean }) {
   const [palette, setPalette] = useState(false);
   const page = useStore((s) => s.page);
   const cmdRef = useRef<HTMLInputElement>(null);
-  const [cmd, setCmd] = useState('');
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -60,18 +60,13 @@ function Terminal({ reveal = false }: { reveal?: boolean }) {
     if (pageByCode.has(a)) goto(a);
     const asset = pageByCode.has(a) ? b : a;
     if (asset && getState().instruments?.assets.some((x: any) => x.id === asset)) { select(`coinbase:${asset}-USD`); if (!pageByCode.has(a)) goto('CHART'); }
-    setCmd('');
   }
 
   return (
     <div className={`app ${revealed ? 'reveal' : ''}`}>
       <ErrorBoundary label="top bar"><TopBar /></ErrorBoundary>
       <div className="navbar">
-        <div className="cmdwrap">
-          <span className="pr">›</span>
-          <input ref={cmdRef} className="cmd" value={cmd} placeholder="FLOW ETH  ·  press / to type" onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') runCmd(cmd); if (e.key === 'Escape') { setCmd(''); cmdRef.current?.blur(); } }} />
-          <span className="go" onClick={() => runCmd(cmd)} title="run the command (Enter)">GO</span>
-        </div>
+        <CmdBar inputRef={cmdRef} run={runCmd} />
         {NAV_GROUPS.map((g) => (
           <div key={g.k} className="grp" style={{ ['--gc' as any]: g.color }}>
             <span className="grp-k">{g.k}</span>

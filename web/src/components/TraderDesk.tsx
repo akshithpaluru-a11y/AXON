@@ -4,9 +4,12 @@
 // The character is decoration: it does not decide anything; the rule-based strategies and the risk gate do.
 import { useEffect, useMemo, useState } from 'react';
 import { usePoll, useStore } from '../lib/store';
+import { socket } from '../lib/ws';
 import { ago, pct, usd, px } from '../lib/fmt';
 
-type Mood = 'up' | 'down' | 'flat';
+type Mood = 'up' | 'down' | 'flat' | 'hype';
+/** A real fill the desk is reacting to (from the server's position events), shown for a few seconds. */
+type Reaction = { kind: 'open' | 'win' | 'loss'; asset: string; side: 'long' | 'short'; pnl?: number | null; at: number };
 const C = { up: '#19d68e', dn: '#ff4d61', blue: '#3a8dff', brand: '#ff8f1f', tx2: '#8e9aa9', tx3: '#566272', warn: '#f5c451' };
 const TONE: Record<string, string> = { dim: C.tx2, warn: C.warn, info: C.blue, up: C.up, dn: C.dn };
 
@@ -50,7 +53,7 @@ function Monitor({ x, y, w, h, label, right, children, glow }: { x: number; y: n
 }
 
 function Bot({ mood, busy, talking }: { mood: Mood; busy: boolean; talking: boolean }) {
-  const eye = mood === 'up' ? C.up : mood === 'down' ? C.dn : '#bfe3ff';
+  const eye = mood === 'up' || mood === 'hype' ? C.up : mood === 'down' ? C.dn : '#bfe3ff';
   return (
     <g transform="translate(120,0)">
       {/* chair */}
@@ -77,6 +80,7 @@ function Bot({ mood, busy, talking }: { mood: Mood; busy: boolean; talking: bool
         <g filter="url(#tdglow)" stroke={eye} fill={eye} strokeLinecap="round" strokeWidth={1.7}>
           {mood === 'up' && <><path d="M-8.5,61 q2.5,-4 5,0" fill="none" /><path d="M3.5,61 q2.5,-4 5,0" fill="none" /></>}
           {mood === 'flat' && <g className="td-blink"><rect x={-8.5} y={57} width={5} height={4.6} rx={1.6} stroke="none" /><rect x={3.5} y={57} width={5} height={4.6} rx={1.6} stroke="none" /></g>}
+          {mood === 'hype' && <><path d="M-6,56.4 l.9,2.3 2.3,.9 -2.3,.9 -.9,2.3 -.9,-2.3 -2.3,-.9 2.3,-.9z" stroke="none" /><path d="M6,56.4 l.9,2.3 2.3,.9 -2.3,.9 -.9,2.3 -.9,-2.3 -2.3,-.9 2.3,-.9z" stroke="none" /></>}
           {mood === 'down' && <><path d="M-8.5,58.2 l5,2.2" /><path d="M8.5,58.2 l-5,2.2" /><path d="M-6.5,62.5 h1.4 M5.1,62.5 h1.4" strokeWidth={1.2} /></>}
         </g>
         {busy && <rect className="td-scan" x={-13} y={53} width={3} height={13} fill="#fff" opacity={0.12} />}
@@ -96,10 +100,22 @@ export function TraderDesk({ spark, summary, coin }: { spark?: number[]; summary
   const { data: act } = usePoll<any>('/bot/activity?limit=40', 5000, [tick]);
   const events: any[] = act?.events ?? [];
   const [i, setI] = useState(0);
+  const [react, setReact] = useState<Reaction | null>(null);
+  useEffect(() => socket.on('position', (p: any) => {
+    if (!p?.id || !['open', 'closed'].includes(p.status)) return;
+    const side = p.side === 'short' ? 'short' : 'long';
+    const kind = p.status === 'open' ? 'open' : (p.realized_pnl ?? 0) >= 0 ? 'win' : 'loss';
+    setReact({ kind, asset: p.asset, side, pnl: p.realized_pnl, at: Date.now() });
+  }), []);
+  useEffect(() => { if (!react) return; const t = setTimeout(() => setReact(null), 9000); return () => clearTimeout(t); }, [react]);
   const [typed, setTyped] = useState('');
   const open = summary?.open?.[0];
   const upnl = (summary?.open ?? []).reduce((a: number, p: any) => a + (p.upnl ?? 0), 0);
-  const mood: Mood = open ? (upnl > 0 ? 'up' : upnl < 0 ? 'down' : 'flat') : (summary?.ret ?? 0) > 0 ? 'up' : 'flat';
+  const baseMood: Mood = open ? (upnl > 0 ? 'up' : upnl < 0 ? 'down' : 'flat') : (summary?.ret ?? 0) > 0 ? 'up' : 'flat';
+  const mood: Mood = react ? (react.kind === 'loss' ? 'down' : 'hype') : baseMood;
+  const rCol = react ? (react.kind === 'loss' ? C.dn : react.kind === 'win' ? C.up : react.side === 'short' ? C.dn : C.up) : '';
+  const rText = react ? (react.kind === 'open' ? `${react.side === 'short' ? 'SHORT' : 'LONG'} ${react.asset}` : `${react.side === 'short' ? 'COVER' : 'SELL'} ${react.asset}`) : '';
+  const rSub = react ? (react.kind === 'open' ? 'NEW PAPER POSITION' : react.pnl != null ? usd(react.pnl) : 'CLOSED') : '';
   const status = open
     ? `${open.side === 'short' ? 'Short' : 'Holding'} ${open.asset} ${pct(open.uret)} (${usd(open.upnl)}). Stop ${px(open.stop)}, target ${px(open.take_profit)}.`
     : `No position. Watching ${act?.watching ?? '…'} coins with ${act?.strategiesLive?.length ?? '…'} live strateg${act?.strategiesLive?.length === 1 ? 'y' : 'ies'}.`;
@@ -189,6 +205,18 @@ export function TraderDesk({ spark, summary, coin }: { spark?: number[]; summary
           </Monitor>
 
           <Bot mood={mood} busy={busy} talking={talking} />
+          {react && (
+            <g key={react.at} className="td-react">
+              <rect x={82} y={5} width={76} height={40} rx={1.2} fill="#03060a" opacity={0.86} />
+              <rect x={82} y={5} width={76} height={40} rx={1.2} fill="none" stroke={rCol} strokeWidth={1} className="td-flash" />
+              <text x={120} y={23} textAnchor="middle" fontSize={8.5} fontWeight={800} fill={rCol} fontFamily="ui-monospace, monospace" letterSpacing={0.6}>{rText}</text>
+              <text x={120} y={33} textAnchor="middle" fontSize={5} fontWeight={700} fill="#fff" fontFamily="ui-monospace, monospace" letterSpacing={0.5}>{rSub}</text>
+              {react.kind !== 'loss' && Array.from({ length: 14 }, (_, k) => {
+                const a = (k / 14) * Math.PI * 2, d = 16 + (k % 3) * 7;
+                return <rect key={k} x={119} y={58} width={2} height={2} fill={k % 3 ? rCol : C.brand} className="td-burst" style={{ ['--dx' as any]: `${(Math.cos(a) * d).toFixed(1)}px`, ['--dy' as any]: `${(Math.sin(a) * d * 0.7 - 6).toFixed(1)}px`, animationDelay: `${(k % 4) * 40}ms` }} />;
+              })}
+            </g>
+          )}
 
           {/* desk */}
           <path d="M-2,100 L242,100 L242,138 L-2,138 Z" fill="#070a0e" />
