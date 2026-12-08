@@ -5,10 +5,12 @@ import { FlowPage, LiqPage, DerivPage, WhalePage } from './FlowPages';
 import { RadarPage, RegimePage, MemPage, OraclePage, SysPage } from './IntelPages';
 import { AgentPage, AlphaPage } from './AgentPages';
 import { ExecPage, RiskPage, PortPage, LabPage } from './TradePages';
+import { BotPage } from './BotPage';
+import { GuidePage } from './GuidePage';
 
 const MAP: Record<string, () => React.ReactElement> = {
   MKT: MktPage, CHART: ChartPage, FLOW: FlowPage, LIQ: LiqPage, DERIV: DerivPage, XVEN: XvenPage, HEAT: HeatPage, CAP: CapPage,
-  RADAR: RadarPage, REGIME: RegimePage, ALPHA: AlphaPage, AGENT: AgentPage, EXEC: ExecPage, RISK: RiskPage, PORT: PortPage,
+  RADAR: RadarPage, REGIME: RegimePage, ALPHA: AlphaPage, AGENT: AgentPage, BOT: BotPage, GUIDE: GuidePage, EXEC: ExecPage, RISK: RiskPage, PORT: PortPage,
   LAB: LabPage, MEM: MemPage, ORACLE: OraclePage, NEWS: NewsPage, FUND: FundPage, WHALE: WhalePage, SYS: SysPage,
 };
 

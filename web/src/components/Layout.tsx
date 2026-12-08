@@ -2,9 +2,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { put } from '../lib/api';
 
-const KEY = 'axon.layout';
+const KEY = 'axon.layout.v2'; // v2: launchpad defaults
 export interface LayoutState { left: number; right: number; bottom: number; leftOpen: boolean; rightOpen: boolean; bottomOpen: boolean }
-const DEF: LayoutState = { left: 300, right: 360, bottom: 230, leftOpen: true, rightOpen: true, bottomOpen: true };
+const DEF: LayoutState = { left: 250, right: 320, bottom: 200, leftOpen: true, rightOpen: true, bottomOpen: true };
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 export function useLayout() {

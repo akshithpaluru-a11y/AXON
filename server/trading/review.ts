@@ -1,0 +1,164 @@
+// Per-trade strategy review (review-v1). After every closed paper trade, the strategy that took it is re-scored on
+// its paper record, and one of three things happens:
+//   RETIRE   the strategy stops trading (stage 'retired'). The operator can switch it back on from the BOT page.
+//   IMPROVE  a walk-forward search ran on the traded asset and found parameters that clear the evidence bar. They
+//            become a proposal; they are applied immediately only if the operator turned auto-apply on.
+//   KEEP     the record is too short to judge, or research found nothing better. It keeps trading as is.
+// One trade is noise, so the retire rules need either a real sample or a hard loss cap, and "improve" is decided
+// by out-of-sample research, never by the last trade alone. Every review is written to the audit log.
+import { getDb, audit, getSetting, setSetting, pj } from '../core/db';
+import { log, now } from '../core/util';
+import { tradeStats } from '../../shared/stats';
+import { hub } from '../market/hub';
+import { historyForResearch } from '../market/candles';
+import { paperBus, PAPER_CONFIG } from './paper';
+import { strategyById } from './strategies';
+import { listStrategies, setStrategyStage, runResearch, saveBacktest, createProposal, decideProposal } from './research';
+
+export const REVIEW_VERSION = 'review-v1';
+export const REVIEW_RULES = {
+  minTrades: 5,          // with at least this many trades on the current version...
+  maxProfitFactor: 0.8,  // ...retire if profit factor is below this AND expectancy is negative
+  maxConsecLosses: 5,    // retire after this many losses in a row
+  maxLossPct: 0.02,      // retire if the strategy's all-time paper loss exceeds this share of starting cash
+  // evidence bar for an improvement (same as A08's proposal bar)
+  oosMinTrades: 20, oosMinPf: 1.1, oosMinP05: -0.05,
+};
+
+export type Verdict = 'retire' | 'improve' | 'keep';
+export interface Review {
+  positionId: string; strategy: string; version: string; asset: string; ts: number; verdict: Verdict; reasons: string[];
+  stats: { trades: number; winRate: number; expectancy: number; profitFactor: number; consecLosses: number; allTimePnl: number };
+  research?: { backtestId?: string; oosTrades?: number; oosExpectancy?: number; oosPf?: number; proposal?: string | null; applied?: boolean; error?: string };
+  backfill?: boolean;
+}
+
+const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toFixed(2)}`;
+
+export const autoApply =() => getSetting<boolean>('review_auto_apply', false);
+export function setAutoApply(on: boolean, actor: string) { setSetting('review_auto_apply', on); audit(actor, 'review_auto_apply', { on }); }
+
+/** Closed paper trades for a strategy id, oldest first, with the version that took them. */
+function closedFor(strategyId: string) {
+  return (getDb().query(`SELECT id, strategy, realized_pnl, closed_at FROM positions WHERE status='closed' AND mode='paper' AND strategy LIKE ? ORDER BY closed_at`)
+    .all(`${strategyId}@%`) as { id: string; strategy: string; realized_pnl: number; closed_at: number }[]);
+}
+
+/** When the operator last set a strategy back to paper trading (0 if never). */
+function reactivatedAt(strategyId: string) {
+  const rows = getDb().query(`SELECT ts, detail FROM audit_log WHERE action='strategy_stage' AND detail LIKE ? ORDER BY id DESC LIMIT 50`)
+    .all(`%"id":"${strategyId}"%`) as { ts: number; detail: string }[];
+  return rows.find((r) => pj<{ stage?: string }>(r.detail, {}).stage === 'paper')?.ts ?? 0;
+}
+
+/** Score a strategy's record up to and including one position. Pure apart from the read. */
+export function scoreRecord(strategyId: string, version: string, upTo = Infinity) {
+  const all = closedFor(strategyId).filter((p) => p.closed_at <= upTo);
+  // trades before the operator last switched it back on don't count toward the sample rules (the loss cap still does)
+  const since = reactivatedAt(strategyId);
+  const cur = all.filter((p) => p.strategy === `${strategyId}@${version}` && p.closed_at > since);
+  const st = tradeStats(cur.map((p) => p.realized_pnl));
+  let consec = 0;
+  for (let i = cur.length - 1; i >= 0 && cur[i].realized_pnl < 0; i--) consec++;
+  const allTimePnl = all.reduce((a, p) => a + p.realized_pnl, 0);
+  const reasons: string[] = [];
+  const capUsd = REVIEW_RULES.maxLossPct * PAPER_CONFIG.startingCash;
+  if (allTimePnl < -capUsd) reasons.push(`all-time paper loss $${(-allTimePnl).toFixed(2)} exceeds the ${(REVIEW_RULES.maxLossPct * 100).toFixed(0)}% cap ($${capUsd.toFixed(0)})`);
+  if (consec >= REVIEW_RULES.maxConsecLosses) reasons.push(`${consec} losses in a row`);
+  if (st.trades >= REVIEW_RULES.minTrades && st.expectancy < 0 && !(st.profitFactor >= REVIEW_RULES.maxProfitFactor))
+    reasons.push(`${st.trades} trades on v${version}: expectancy ${money(st.expectancy)}/trade, profit factor ${Number.isFinite(st.profitFactor) ? st.profitFactor.toFixed(2) : '0'} (< ${REVIEW_RULES.maxProfitFactor})`);
+  return { retire: reasons.length > 0, reasons, stats: { trades: st.trades, winRate: st.winRate, expectancy: st.expectancy, profitFactor: st.profitFactor, consecLosses: consec, allTimePnl } };
+}
+
+export function reviews(limit = 500): Review[] {
+  return (getDb().query(`SELECT detail FROM audit_log WHERE action='trade_review' ORDER BY id DESC LIMIT ?`).all(limit) as { detail: string }[]).map((r) => pj(r.detail));
+}
+const reviewed = (positionId: string) => !!getDb().query(`SELECT 1 FROM audit_log WHERE action='trade_review' AND detail LIKE ?`).get(`%"positionId":"${positionId}"%`);
+
+const queue: string[] = [];
+let busy = false;
+
+/** Review one closed position. Retire is immediate; improve runs a walk-forward in the research sandbox. */
+export async function reviewTrade(positionId: string, opts: { research?: boolean; backfill?: boolean } = {}): Promise<Review | null> {
+  const p = getDb().query(`SELECT * FROM positions WHERE id=? AND status='closed'`).get(positionId) as any;
+  if (!p || reviewed(positionId)) return null;
+  const [sid, version] = String(p.strategy).split('@');
+  const row = listStrategies().find((s) => s.id === sid);
+  const sc = scoreRecord(sid, version, p.closed_at);
+  const rv: Review = { positionId, strategy: sid, version, asset: p.asset, ts: now(), verdict: 'keep', reasons: [], stats: sc.stats, backfill: opts.backfill };
+  if (sc.retire) {
+    rv.verdict = 'retire'; rv.reasons = sc.reasons;
+    if (row && row.stage !== 'retired' && !opts.backfill) {
+      setStrategyStage(sid, 'retired', REVIEW_VERSION);
+      hub.pushIntel({ type: 'risk', severity: 'warn', title: `${sid} retired after trade on ${p.asset}`, body: sc.reasons.join('; '), assets: [p.asset], source: `${REVIEW_VERSION} trade review`, kind: 'computed' });
+    }
+  } else if (opts.research !== false && !opts.backfill && strategyById.has(sid)) {
+    rv.research = {};
+    try {
+      const def = strategyById.get(sid)!;
+      const hist = await historyForResearch(p.instrument, def.tf, 14);
+      if (hist.length < 1500) throw new Error(`only ${hist.length} bars of history`);
+      const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: sid, folds: 4 }, 6 * 60_000);
+      const btId = saveBacktest(sid, 'walk-forward grid (trade review)', p.instrument, def.tf, hist, 'walkforward', wf);
+      const oos = wf.oos, best = wf.folds.at(-1)?.params;
+      rv.research = { backtestId: btId, oosTrades: oos.trades, oosExpectancy: oos.expectancy, oosPf: oos.profitFactor, proposal: null };
+      const changed = best && row && JSON.stringify(best) !== JSON.stringify(row.params);
+      const passes = oos.trades >= REVIEW_RULES.oosMinTrades && oos.expectancy > 0 && oos.profitFactor > REVIEW_RULES.oosMinPf && oos.bootstrap?.p05 > REVIEW_RULES.oosMinP05;
+      if (changed && passes) {
+        const prop = createProposal(REVIEW_VERSION, sid, 'params_update', best, { backtestId: btId, asset: p.asset, oos, combosTried: wf.combosTried, trigger: `trade review of ${positionId}`, note: 'Past performance does not guarantee future results.' });
+        rv.research.proposal = prop;
+        rv.verdict = 'improve';
+        rv.reasons = [`walk-forward found parameters with ${oos.trades} out-of-sample trades, expectancy ${money(oos.expectancy)}, PF ${oos.profitFactor.toFixed(2)}`];
+        if (prop && autoApply()) { decideProposal(prop, true, `${REVIEW_VERSION} (auto-apply on)`, 'applied automatically after trade review'); rv.research.applied = true; rv.reasons.push('applied automatically (auto-apply is on)'); }
+        else if (prop) rv.reasons.push('waiting for your approval on the BOT page');
+        hub.pushIntel({ type: 'agent', severity: 'notice', title: `${sid}: better parameters found after ${p.asset} trade`, body: rv.reasons.join('; '), assets: [p.asset], source: `${REVIEW_VERSION} trade review`, kind: 'computed' });
+      } else {
+        rv.reasons = [sc.stats.trades < REVIEW_RULES.minTrades ? `only ${sc.stats.trades} trade(s) on v${version}; too few to judge` : 'record is not bad enough to retire',
+          `research: no parameter set cleared the evidence bar (out-of-sample ${oos.trades} trades, expectancy ${money(Number(oos.expectancy))}, PF ${Number(oos.profitFactor).toFixed(2)})`];
+      }
+    } catch (e) {
+      rv.research = { error: (e as Error).message };
+      rv.reasons = [`only ${sc.stats.trades} trade(s) on v${version}; too few to judge`, `research skipped: ${(e as Error).message}`];
+    }
+  } else {
+    rv.reasons = [sc.stats.trades < REVIEW_RULES.minTrades ? `only ${sc.stats.trades} trade(s) on v${version}; too few to judge` : 'record is not bad enough to retire'];
+    if (opts.backfill) rv.reasons.push('reviewed after the fact (trade closed before reviews existed); no research run');
+  }
+  audit(REVIEW_VERSION, 'trade_review', rv);
+  log('info', 'review', `${sid} after ${positionId}: ${rv.verdict} — ${rv.reasons.join('; ')}`);
+  return rv;
+}
+
+async function drain() {
+  if (busy) return;
+  busy = true;
+  try { while (queue.length) { const id = queue.shift()!; try { await reviewTrade(id); } catch (e) { log('warn', 'review', `review of ${id} failed: ${(e as Error).message}`); } } }
+  finally { busy = false; }
+}
+
+let started = false;
+export function startReviews() {
+  if (started) return;
+  started = true;
+  paperBus.on('position', (p: any) => { if (p?.status === 'closed') { queue.push(p.id); void drain(); } });
+  // trades that closed before this existed get a stats-only verdict, so the journal has no blanks
+  const old = getDb().query(`SELECT id FROM positions WHERE status='closed' AND mode='paper' ORDER BY closed_at`).all() as { id: string }[];
+  void (async () => { for (const o of old) if (!reviewed(o.id)) await reviewTrade(o.id, { backfill: true }); startupCheck(); })();
+}
+
+/** At boot, retire any trading strategy whose current record already meets a retire rule, e.g. because its trades
+ *  closed before reviews existed or while AXON was off. A strategy the operator reactivated is judged only on later trades. */
+export function startupCheck() {
+  const out: { strategy: string; reasons: string[] }[] = [];
+  for (const s of listStrategies()) {
+    if (s.stage !== 'paper') continue;
+    const sc = scoreRecord(s.id, s.version);
+    if (!sc.retire) continue;
+    setStrategyStage(s.id, 'retired', REVIEW_VERSION);
+    audit(REVIEW_VERSION, 'review_startup_retire', { strategy: s.id, version: s.version, reasons: sc.reasons, stats: sc.stats });
+    hub.pushIntel({ type: 'risk', severity: 'warn', title: `${s.id} retired: its record meets a retire rule`, body: sc.reasons.join('; '), assets: [], source: `${REVIEW_VERSION} startup check`, kind: 'computed' });
+    log('warn', 'review', `${s.id} retired at startup: ${sc.reasons.join('; ')}`);
+    out.push({ strategy: s.id, reasons: sc.reasons });
+  }
+  return out;
+}

@@ -1,0 +1,151 @@
+// BOT: how the trading bot is doing. Account return, every buy and sell, % per trade, the per-trade strategy review
+// (keep / improve / retire) and controls. All numbers come from the paper ledger; nothing here is estimated.
+import { useMemo } from 'react';
+import { usePoll, useStore, select, goto } from '../lib/store';
+import { post } from '../lib/api';
+import { px, pct, usd, cls, qty, dUtc, tUtc, heat, ok, sym, num } from '../lib/fmt';
+import { MiniChart } from '../components/MiniChart';
+import { Badge } from '../components/Layout';
+
+const dur = (ms: number | null | undefined) => {
+  if (!ok(ms)) return '—';
+  const m = ms / 60_000;
+  return m < 60 ? `${m.toFixed(0)}m` : m < 1440 ? `${(m / 60).toFixed(1)}h` : `${(m / 1440).toFixed(1)}d`;
+};
+const REASON: Record<string, string> = { target: 'take-profit hit', stop: 'stop-loss hit', time_stop: 'time limit', operator_close: 'closed by you', flatten: 'flatten-all', kill: 'kill switch' };
+const VERDICT: Record<string, { s: string; label: string }> = { keep: { s: 'idle', label: 'KEEP' }, improve: { s: 'running', label: 'IMPROVE' }, retire: { s: 'rejected', label: 'RETIRED' } };
+
+function Kpi({ k, v, c, sub, big }: { k: string; v: React.ReactNode; c?: string; sub?: React.ReactNode; big?: boolean }) {
+  return (
+    <div style={{ padding: '8px 14px', borderRight: '1px solid #111', minWidth: 0 }}>
+      <div className="k-lbl">{k}</div>
+      <div className={`big-num ${c ?? ''}`} style={{ fontSize: big ? 30 : 19, marginTop: 2 }}>{v}</div>
+      {sub && <div className="dim2" style={{ fontSize: 10, marginTop: 2 }}>{sub}</div>}
+    </div>
+  );
+}
+
+export function BotPage() {
+  const tick = useStore((s) => s.ordersTick);
+  const { data: d, reload } = usePoll<any>('/bot/summary', 10_000, [tick]);
+  const tradeSeries = useMemo(() => {
+    if (!d?.trades?.length) return [];
+    const asc = [...d.trades].reverse();
+    let cum = 0, lastT = 0;
+    const bars: { t: number; v: number }[] = [], line: { t: number; v: number }[] = [];
+    for (const t of asc) {
+      const time = Math.max(t.closed, lastT + 1000); lastT = time;
+      cum += t.pnl / d.startingCash;
+      bars.push({ t: time, v: t.ret ?? 0 }); line.push({ t: time, v: cum });
+    }
+    return [{ name: 'trade %', type: 'hist' as const, data: bars, scale: 'left' as const }, { name: 'cumulative', type: 'line' as const, color: '#ffa21a', data: line }];
+  }, [d]);
+  const eqSeries = useMemo(() => (d?.equityCurve?.length ? [{ name: 'equity', type: 'area' as const, color: '#2f9bff', data: d.equityCurve.map((r: any) => ({ t: r.ts, v: r.equity })) }] : []), [d]);
+  if (!d) return <div className="empty">loading paper ledger…</div>;
+  const s = d.stats;
+  const act = (id: string, a: string) => void post(`/bot/strategy/${id}/${a}`).then(reload);
+  return (
+    <div className="page" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="panel" style={{ flex: 'none' }}>
+        <div className="ph"><span className="ttl">Bot performance · paper account</span><div className="sp"><span className="dim2">started with {usd(d.startingCash, 0)} · as of {tUtc(d.asOf)}Z · live, updates on every fill</span></div></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.4fr) repeat(7, minmax(0,1fr))' }}>
+          <Kpi big k="Account return" v={pct(d.ret)} c={cls(d.ret)} sub={<>equity {usd(d.equity, 2)}</>} />
+          <Kpi k="Realized P&L" v={usd(d.realized)} c={cls(d.realized)} sub={`fees paid ${usd(d.fees)}`} />
+          <Kpi k="Open P&L" v={usd(d.unrealized)} c={cls(d.unrealized)} sub={`${d.open.length} open position(s)`} />
+          <Kpi k="Trades" v={s.trades} sub={`${s.wins} won · ${s.losses} lost`} />
+          <Kpi k="Win rate" v={ok(s.winRate) ? pct(s.winRate, 0, false) : '—'} c={ok(s.winRate) ? (s.winRate >= 0.5 ? 'up' : 'dn') : ''} />
+          <Kpi k="Avg trade" v={pct(s.avgRet)} c={cls(s.avgRet)} sub={`per trade, after fees`} />
+          <Kpi k="Best / worst" v={<span style={{ fontSize: 15 }}><span className="up">{pct(s.best)}</span> / <span className="dn">{pct(s.worst)}</span></span>} />
+          <Kpi k="Max drawdown" v={ok(d.maxDrawdown) ? pct(-Math.abs(d.maxDrawdown), 2) : '—'} c="dn" sub="from equity snapshots" />
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 6, height: 210, flex: 'none' }}>
+        <div className="panel"><div className="ph"><span className="ttl">Every trade</span><div className="sp"><span className="legend-chip"><i style={{ background: '#13e08a' }} />trade % (left)</span><span className="legend-chip"><i style={{ background: '#ffa21a' }} />cumulative account % (right)</span></div></div>
+          <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{tradeSeries.length ? <MiniChart series={tradeSeries} percent pctDigits={2} /> : <div className="empty">No closed trades yet. The bot only trades when a strategy signal passes scoring and every risk check.</div>}</div></div>
+        <div className="panel"><div className="ph"><span className="ttl">Equity</span></div>
+          <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{eqSeries.length ? <MiniChart series={eqSeries} /> : <div className="empty">No equity snapshots yet.</div>}</div></div>
+      </div>
+
+      {d.open.length > 0 && (
+        <div className="panel" style={{ flex: 'none' }}>
+          <div className="ph"><span className="ttl">Holding now</span></div>
+          <table className="t"><thead><tr><th>Asset</th><th>Strategy</th><th>Bought</th><th className="r">Qty</th><th className="r">Entry</th><th className="r">Now</th><th className="r">Open %</th><th className="r">Open P&amp;L</th><th className="r">Stop</th><th className="r">Target</th><th>Time limit</th></tr></thead>
+            <tbody>{d.open.map((p: any) => (
+              <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => { select(p.instrument); goto('CHART'); }}>
+                <td><b className="amb">{p.asset}</b></td><td className="dim">{p.strategy}</td><td>{dUtc(p.opened_at)}</td><td className="r">{qty(p.qty)}</td><td className="r">{px(p.entry_price)}</td><td className="r" style={{ color: '#fff' }}>{px(p.mark)}</td>
+                <td className="r"><span className="hc" style={heat(p.uret, 0.02)}>{pct(p.uret)}</span></td><td className={`r ${cls(p.upnl)}`}>{usd(p.upnl)}</td><td className="r dn">{px(p.stop)}</td><td className="r up">{px(p.take_profit)}</td><td className="dim">{p.time_stop_at ? `${dur(Math.max(0, p.time_stop_at - Date.now()))} left` : '—'}</td>
+              </tr>))}</tbody></table>
+        </div>
+      )}
+
+      <div className="panel" style={{ flex: 'none' }}>
+        <div className="ph"><span className="ttl">Trade journal · buy → sell</span><div className="sp"><span className="dim2">return % is net of both fees · verdict = what the review did to the strategy after this trade</span></div></div>
+        <table className="t">
+          <thead><tr><th>Asset</th><th>Buy</th><th>Sell</th><th>Held</th><th>Why it sold</th><th className="r">Return</th><th className="r">P&amp;L</th><th className="r">Fees</th><th>Review</th></tr></thead>
+          <tbody>
+            {d.trades.length === 0 && <tr><td colSpan={9} className="dim2" style={{ padding: 12 }}>No closed trades yet.</td></tr>}
+            {d.trades.map((t: any) => (
+              <tr key={t.id} style={{ cursor: 'pointer' }} onClick={() => { select(t.instrument); goto('CHART'); }} title={`MFE ${pct(t.mfe)} · MAE ${pct(t.mae)} · click to chart`}>
+                <td><b className="amb">{t.asset}</b> <span className="dim2" style={{ fontSize: 10 }} title={t.strategy}>{String(t.strategy).split('@')[0].replace(/_/g, ' ')}</span></td>
+                <td><span className="b buy" style={{ marginRight: 5 }}>BUY</span><b style={{ color: '#fff' }}>{px(t.entry)}</b> <span className="dim2" title={`${qty(t.qty)} units · ${t.entryType === 'limit' ? 'limit' : 'market'} order`}>{dUtc(t.opened).slice(5)}</span></td>
+                <td><span className="b sell" style={{ marginRight: 5 }}>SELL</span><b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim2" title={`${t.exitType === 'limit' ? 'limit' : 'market'} order`}>{tUtc(t.closed, false)}</span></td>
+                <td className="dim">{dur(t.holdMs)}</td>
+                <td>{REASON[t.reason] ?? t.reason}</td>
+                <td className="r"><span className="hc" style={heat(t.ret, 0.01)}>{pct(t.ret)}</span></td>
+                <td className={`r ${cls(t.pnl)}`} style={{ fontWeight: 700 }}>{usd(t.pnl)}</td>
+                <td className="r dim">{usd(t.fees)}</td>
+                <td title={t.review ? t.review.reasons.join('\n') : 'review pending'} style={{ maxWidth: 220 }} className="ell">{t.review ? <><Badge s={VERDICT[t.review.verdict].s}>{VERDICT[t.review.verdict].label}</Badge> <span className="dim2" style={{ fontSize: 10.5 }}>{t.review.reasons[0]}</span></> : <span className="dim2">reviewing…</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="panel" style={{ flex: 'none' }}>
+        <div className="ph"><span className="ttl">Strategies · per-trade review ({d.review.version})</span><div className="sp">
+          <label style={{ display: 'flex', gap: 5, alignItems: 'center', cursor: 'pointer' }} title="When on, parameter improvements that clear the evidence bar are applied immediately instead of waiting for your approval.">
+            <input type="checkbox" checked={d.review.autoApply} onChange={(e) => void post('/bot/auto-apply', { on: e.target.checked }).then(reload)} /> auto-apply improvements
+          </label>
+        </div></div>
+        <table className="t">
+          <thead><tr><th>Strategy</th><th>Status</th><th className="r">Trades</th><th className="r">Win</th><th className="r">P&amp;L</th><th className="r">Avg trade</th><th className="r">PF</th><th>Last review</th><th>Watch</th><th></th></tr></thead>
+          <tbody>{d.strategies.map((st: any) => (
+            <tr key={st.id}>
+              <td><b className="amb">{st.id}</b><span className="dim2">@{st.version}</span></td>
+              <td>{st.stage === 'retired' ? <Badge s="rejected">retired</Badge> : st.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s="pending">{st.stage}</Badge>}</td>
+              <td className="r">{st.trades}</td><td className="r">{ok(st.winRate) ? pct(st.winRate, 0, false) : '—'}</td>
+              <td className={`r ${cls(st.pnl)}`} style={{ fontWeight: 700 }}>{usd(st.pnl)}</td>
+              <td className="r"><span className="hc" style={heat(st.avgRet, 0.01)}>{pct(st.avgRet)}</span></td>
+              <td className="r">{ok(st.profitFactor) ? num(st.profitFactor, 2) : '—'}</td>
+              <td style={{ whiteSpace: 'normal', maxWidth: 260, fontSize: 10.5 }}>{st.lastReview ? <><Badge s={VERDICT[st.lastReview.verdict].s}>{VERDICT[st.lastReview.verdict].label}</Badge> <span className="dim">{st.lastReview.reasons.join('; ')}</span></> : <span className="dim2">no trades yet</span>}</td>
+              <td style={{ whiteSpace: 'normal', maxWidth: 200, fontSize: 10.5 }} className={st.atRisk.length ? 'warn' : 'dim2'}>{st.atRisk.length ? st.atRisk.join('; ') : `${st.versionRecord.consecLosses} loss streak · ${st.versionRecord.trades}/${d.review.rules.minTrades} trades to judge`}</td>
+              <td className="nowrap">
+                {st.pendingProposals.map((p: any) => <span key={p.id} style={{ marginRight: 6 }} title={JSON.stringify(p.params)}><button onClick={() => void post(`/research/proposals/${p.id}/approve`, { note: 'approved on BOT' }).then(reload)}>apply improvement</button><button onClick={() => void post(`/research/proposals/${p.id}/reject`, { note: 'rejected on BOT' }).then(reload)}>✕</button></span>)}
+                {st.stage === 'retired' ? <button title="Starts a fresh judging window: earlier trades stop counting toward the streak and sample rules (the all-time loss cap still applies)." onClick={() => act(st.id, 'reactivate')}>reactivate</button> : <button className="danger" onClick={() => { if (confirm(`Retire ${st.id}? It stops opening new trades until you reactivate it.`)) act(st.id, 'retire'); }}>retire</button>}
+              </td>
+            </tr>))}</tbody>
+        </table>
+        <div className="note" style={{ padding: '4px 8px' }}>
+          After every closed trade the strategy is re-checked. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.rules.maxLossPct, 0, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.
+          Otherwise it runs a fresh walk-forward on that coin; <b className="blue">Improve</b> only if new parameters clear the bar out of sample ({d.review.rules.oosMinTrades}+ trades, positive expectancy, PF over {d.review.rules.oosMinPf}). One trade alone never changes a strategy: that would be fitting to noise.
+        </div>
+      </div>
+
+      <div className="panel" style={{ flex: 'none' }}>
+        <div className="ph"><span className="ttl">Every buy and sell (fills)</span></div>
+        <table className="t">
+          <thead><tr><th>Time (UTC)</th><th>Side</th><th>Asset</th><th className="r">Qty</th><th className="r">Price</th><th className="r">Value</th><th className="r">Fee</th><th>Liquidity</th><th>Order</th><th>Strategy</th></tr></thead>
+          <tbody>{d.fills.map((f: any, i: number) => (
+            <tr key={i}>
+              <td>{dUtc(f.ts)}:{new Date(f.ts).toISOString().slice(17, 19)}</td>
+              <td>{f.side === 'buy' ? <span className="b buy">BUY</span> : <span className="b sell">SELL</span>}</td>
+              <td><b className="amb">{sym(f.instrument).replace('-USD', '')}</b></td>
+              <td className="r">{qty(f.qty)}</td><td className="r" style={{ color: '#fff' }}>{px(f.price)}</td><td className="r">{usd(f.price * f.qty)}</td><td className="r dim">{usd(f.fee)}</td>
+              <td className={f.liquidity === 'maker' ? 'blue' : 'dim'}>{f.liquidity ?? '—'}</td><td className="dim">{f.intent} · {f.type === 'limit' ? 'LMT' : 'MKT'}</td><td className="dim2">{f.strategy ?? '—'}</td>
+            </tr>))}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

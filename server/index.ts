@@ -8,6 +8,8 @@ import { dispatch, isLocalOrigin } from './api/http';
 import { wsHandlers, startWs } from './api/ws';
 import './api/routes-market';
 import './api/routes-trading';
+import './api/routes-perf';
+import { startReviews } from './trading/review';
 import { hub } from './market/hub';
 import { startCoinbase } from './adapters/coinbase';
 import { startKraken, krakenStats } from './adapters/kraken';
@@ -83,7 +85,7 @@ log('info', 'boot', `AXON listening on http://${HOST}:${PORT}`);
 
 async function main() {
   await boot.run('db', async () => { const r = openDb(); return ['ok', `schema v${r.version}${r.migrated ? ` (${r.migrated} migration(s) applied, backup taken)` : ''}`]; });
-  await boot.run('paper', async () => { const r = paper.init(); return ['ok', `${r.positions} open paper position(s); ${r.recoveredOrders} in-flight order(s) cancelled (not retried); kill switch ${paper.killed ? 'ON' : 'off'}; policy v${paper.policyVersion}`]; });
+  await boot.run('paper', async () => { const r = paper.init(); startReviews(); return ['ok', `${r.positions} open paper position(s); ${r.recoveredOrders} in-flight order(s) cancelled (not retried); kill switch ${paper.killed ? 'ON' : 'off'}; policy v${paper.policyVersion}`]; });
   await boot.run('registry', async () => ['ok', `${ASSET_IDS.length} assets, ${INSTRUMENTS.length} instruments across 4 venues`]);
 
   startCoinbase();

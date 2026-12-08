@@ -1,0 +1,159 @@
+// GUIDE: the instruction sheet. How to read the terminal, how the bot decides, what the per-trade review does,
+// keyboard, colours, and how to run it. Live numbers (thresholds, rules) come from the server where they exist.
+import { usePoll, goto } from '../lib/store';
+import { PAGES } from './registry';
+import { pct } from '../lib/fmt';
+
+const Code = ({ c }: { c: string }) => <span className="guide-code" onClick={() => goto(c)} title={`open ${c}`}>{c}</span>;
+const Key = ({ children }: { children: React.ReactNode }) => <kbd className="guide-kbd">{children}</kbd>;
+
+function Section({ n, title, children, wide }: { n: string; title: string; children: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className={`panel guide-sec ${wide ? 'guide-wide' : ''}`}>
+      <div className="ph"><span className="ttl"><span className="guide-n">{n}</span>{title}</span></div>
+      <div className="guide-body">{children}</div>
+    </div>
+  );
+}
+
+const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
+  { k: '01', t: 'Live data', d: 'Coinbase, Kraken, Binance.US books, trades and closed candles. Nothing simulated.', c: '#2f9bff', page: 'SYS' },
+  { k: '02', t: 'Strategy signal', d: '3 rule-based strategies check every closed 5m bar: trend pullback, volume breakout, range mean-reversion.', c: '#a78bfa', page: 'ALPHA' },
+  { k: '03', t: 'Score ≥ 60', d: 'Orchestrator scores each signal on regime fit, volume, spread and volatility. Below 60 → rejected, reason logged.', c: '#ffa21a', page: 'ALPHA' },
+  { k: '04', t: 'Risk gate', d: '20+ deterministic checks: kill switch, drawdown, daily loss, exposure, spread, slippage, cost vs target. One fail = no trade.', c: '#ff3d55', page: 'RISK' },
+  { k: '05', t: 'BUY (paper)', d: 'Sized so hitting the stop loses 0.5% of equity. Fills against the real order book with real fees.', c: '#13e08a', page: 'EXEC' },
+  { k: '06', t: 'SELL', d: 'Exits on take-profit, stop-loss or the time limit. Or you close it.', c: '#13e08a', page: 'BOT' },
+  { k: '07', t: 'Review', d: 'After every sell the strategy is re-scored: KEEP, IMPROVE (new parameters) or RETIRE.', c: '#ffd60a', page: 'BOT' },
+];
+
+export function GuidePage() {
+  const { data: bot } = usePoll<any>('/bot/summary', 30_000);
+  const rules = bot?.review?.rules;
+  return (
+    <div className="page guide">
+      <div className="guide-hero">
+        <div>
+          <div className="guide-title">AXON <span className="amb">instruction sheet</span></div>
+          <div className="dim" style={{ marginTop: 4, maxWidth: 760 }}>
+            A crypto market terminal with a trading bot that runs on <b className="amb">paper money</b> (a simulated ${(bot?.startingCash ?? 100_000).toLocaleString()} account).
+            Every price, book and trade is real market data. Live trading is switched off; nothing here can spend real money.
+          </div>
+        </div>
+        <div className="guide-quick">
+          <button onClick={() => goto('BOT')}>How is the bot doing? → BOT</button>
+          <button onClick={() => goto('ALPHA')}>Why didn't it trade? → ALPHA</button>
+          <button onClick={() => goto('CHART')}>Charts → CHART</button>
+        </div>
+      </div>
+
+      <div className="panel" style={{ flex: 'none' }}>
+        <div className="ph"><span className="ttl">How a trade happens</span><div className="sp"><span className="dim2">click a step to open the page that shows it</span></div></div>
+        <div className="guide-flow">
+          {STEPS.map((s, i) => (
+            <div key={s.k} className="guide-step-wrap">
+              <div className="guide-step" style={{ borderTopColor: s.c }} onClick={() => goto(s.page)}>
+                <div className="guide-step-k" style={{ color: s.c }}>{s.k}</div>
+                <div className="guide-step-t">{s.t}</div>
+                <div className="guide-step-d">{s.d}</div>
+                <div className="guide-step-p">{s.page} ›</div>
+              </div>
+              {i < STEPS.length - 1 && <div className="guide-arrow">›</div>}
+            </div>
+          ))}
+        </div>
+        <div className="note" style={{ padding: '6px 10px' }}>
+          <b className="amb">No forced trades.</b> If nothing scores 60 and passes every risk check, the bot stays in cash. That is the bot working, not broken.
+          ALPHA lists every signal it rejected and why.
+        </div>
+      </div>
+
+      <div className="guide-grid">
+        <Section n="1" title="Reading the BOT page">
+          <ul>
+            <li><b>Account return</b>: how much the whole paper account is up or down since it started, including open trades.</li>
+            <li><span className="b buy">BUY</span> / <span className="b sell">SELL</span>: each row in the trade journal is one round trip: what it bought, at what price, when and why it sold.</li>
+            <li><b>Return</b>: % made or lost on that trade <i>after</i> fees on both sides. Green cell = profit, red = loss; brighter = bigger.</li>
+            <li><b>Every trade</b> chart: one bar per trade (left axis) and the running total for the account (orange line).</li>
+            <li><b>Holding now</b>: open positions with their stop, target and live open %.</li>
+            <li><b>Fills</b>: the raw buys and sells, with fee and whether it was a maker (limit) or taker (market) fill.</li>
+          </ul>
+        </Section>
+
+        <Section n="2" title="Keep, improve or retire">
+          <div className="guide-verdicts">
+            <div><span className="b idle">KEEP</span> Too few trades to judge, or research found nothing better. Keeps trading unchanged.</div>
+            <div><span className="b running">IMPROVE</span> A fresh walk-forward test on that coin found better parameters that held up on data they were not fitted to
+              ({rules?.oosMinTrades ?? 20}+ out-of-sample trades, profit factor over {rules?.oosMinPf ?? 1.1}). You approve it on BOT, or switch on auto-apply.</div>
+            <div><span className="b rejected">RETIRE</span> The strategy stops opening trades if any of these is true:
+              <ul>
+                <li>it has lost more than {pct(rules?.maxLossPct ?? 0.02, 0, false)} of the starting account in total</li>
+                <li>{rules?.maxConsecLosses ?? 5} losing trades in a row</li>
+                <li>after {rules?.minTrades ?? 5}+ trades it loses on average and its profit factor is under {rules?.maxProfitFactor ?? 0.8}</li>
+              </ul>
+              You can reactivate it from BOT.
+            </div>
+          </div>
+          <div className="dim2" style={{ marginTop: 6 }}>Why not change the strategy after every single loss? One trade is mostly luck. Tuning to it makes the bot worse, so changes need real evidence.</div>
+        </Section>
+
+        <Section n="3" title="Keyboard and mouse">
+          <table className="t guide-keys"><tbody>
+            <tr><td><Key>⌘</Key> <Key>K</Key></td><td>Search every page and coin</td></tr>
+            <tr><td><Key>/</Key></td><td>Command line. Type a page and coin, e.g. <span className="amb">FLOW ETH</span> then <Key>Enter</Key></td></tr>
+            <tr><td><Key>Esc</Key></td><td>Close the palette, clear the command line, cancel a chart drawing</td></tr>
+            <tr><td>click a coin</td><td>Select it everywhere (watchlist, ticker tape, tables)</td></tr>
+            <tr><td>double-click a row</td><td>Open that coin on CHART</td></tr>
+            <tr><td>drag panel edges</td><td>Resize the side panels; the layout is remembered</td></tr>
+            <tr><td>hover the ticker tape</td><td>Pause it</td></tr>
+          </tbody></table>
+        </Section>
+
+        <Section n="4" title="Colours">
+          <div className="guide-colors">
+            <div><span className="hc" style={{ background: 'rgb(0,196,110)', color: '#fff' }}>+2.4%</span> up / profit</div>
+            <div><span className="hc" style={{ background: 'rgb(232,36,58)', color: '#fff' }}>−1.8%</span> down / loss</div>
+            <div><span className="hc" style={{ background: 'rgba(0,196,110,.25)' }}>+0.2%</span> faint = small move</div>
+            <div><span className="amb" style={{ fontWeight: 700 }}>ORANGE</span> labels and headings</div>
+            <div><span style={{ color: '#fff', fontWeight: 700 }}>WHITE</span> live numbers</div>
+            <div><span className="blue" style={{ fontWeight: 700 }}>BLUE</span> maker (limit) fills, info</div>
+            <div><span className="warn" style={{ fontWeight: 700 }}>YELLOW</span> warnings, partial data</div>
+          </div>
+          <div className="dim2" style={{ marginTop: 6 }}>Pages marked PARTIAL show exactly what data is missing. Greyed-out pages are blocked because no real data source exists. They never show made-up numbers.</div>
+        </Section>
+
+        <Section n="5" title="Safety switches">
+          <ul>
+            <li><b className="dn">Kill switch</b> (EXEC, RISK): blocks every new buy right away. Sells still work so positions can be closed. Survives restarts.</li>
+            <li><b>Flatten</b>: closes every open position at market.</li>
+            <li><b>Retire / reactivate</b> a strategy on BOT.</li>
+            <li>Risk limits live on RISK. Changing one needs a written reason and is versioned in the audit log.</li>
+            <li>Default limits: 0.5% of equity at risk per trade, max 5 positions, no new entries after a 2% daily loss or 8% drawdown.</li>
+          </ul>
+        </Section>
+
+        <Section n="6" title="Run it">
+          <div className="guide-cmd">bun install</div>
+          <div className="guide-cmd">bun run start</div>
+          <div className="dim" style={{ margin: '4px 0 8px' }}>then open <span className="amb">http://localhost:7340</span>. Keep it running; strategies only see bars that close while it is on.</div>
+          <b className="amb">Optional: Alpaca paper mirror</b>
+          <ol>
+            <li>Copy <span className="amb">.env.example</span> to <span className="amb">.env</span>.</li>
+            <li>In Alpaca, switch to <b>Paper Trading</b> → API Keys → Generate, and paste the two keys into <span className="amb">.env</span> yourself.</li>
+            <li>Restart AXON. EXEC then shows each paper decision's second fill from your Alpaca paper account.</li>
+          </ol>
+          <div className="dim2">AXON only talks to Alpaca's paper endpoint and refuses live accounts.</div>
+        </Section>
+
+        <Section n="7" title="Every page" wide>
+          <div className="guide-pages">
+            {PAGES.map((p) => (
+                <div key={p.code} className={`guide-page ${p.blocked ? 'blocked' : ''}`} onClick={() => !p.blocked && goto(p.code)}>
+                  <Code c={p.code} /><div><div className="guide-page-n">{p.name}{p.partial && <span className="warn"> · partial</span>}{p.blocked && <span className="dim2"> · blocked</span>}</div><div className="dim2">{p.desc}</div></div>
+                </div>
+              ))}
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}

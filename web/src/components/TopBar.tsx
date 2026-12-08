@@ -1,61 +1,64 @@
-// Top market bar: live prices, global metrics, sentiment, funding, liquidations, volatility, connectivity, AI, UTC clock.
-import { useEffect, useRef, useState } from 'react';
-import { useStore, usePoll } from '../lib/store';
+// Top bar: scrolling ticker tape (every asset + global metrics, hover pauses, click charts), paper return, feeds, AI, UTC.
+import { useEffect, useState } from 'react';
+import { useStore, usePoll, select, goto } from '../lib/store';
+
+const EMPTY: any[] = [];
 import { px, pct, usd, cls, num, ok } from '../lib/fmt';
 
-function Px({ id, label }: { id: string; label: string }) {
-  const t = useStore((s) => s.tickers[id]);
-  const prev = useRef<number | null>(null);
-  const [fl, setFl] = useState('');
-  useEffect(() => {
-    if (t?.last && prev.current && t.last !== prev.current) { setFl(t.last > prev.current ? 'flash-up' : 'flash-dn'); const x = setTimeout(() => setFl(''), 600); prev.current = t.last; return () => clearTimeout(x); }
-    prev.current = t?.last ?? null;
-  }, [t?.last]);
-  const ch = t?.last && t.open24h ? t.last / t.open24h - 1 : null;
-  const stale = t && Date.now() - t.ts > 15_000;
-  return (
-    <div className={`tb-item ${fl}`} title={`${t?.source ?? 'no data'}${stale ? ' — STALE' : ''}`}>
-      <span className="amb">{label}</span>
-      <span className={stale ? 'warn' : ''}>{px(t?.last)}</span>
-      <span className={cls(ch)}>{pct(ch)}</span>
-    </div>
-  );
+function Tape() {
+  const assets = useStore((s) => s.instruments?.assets) ?? EMPTY;
+  const tickers = useStore((s) => s.tickers);
+  const m = useStore((s) => s.market);
+  const g = m?.global, agg = m?.aggregates, sent = m?.sentiment;
+  const items: React.ReactNode[] = assets.map((a: any) => {
+    const id = `coinbase:${a.id}-USD`, t = tickers[id];
+    const ch = t?.last && t.open24h ? t.last / t.open24h - 1 : null;
+    const stale = t && Date.now() - t.ts > 15_000;
+    return (
+      <div key={a.id} className="tape-item" onClick={() => { select(id); goto('CHART'); }} title={`${a.name} · ${t?.source ?? 'no data'}${stale ? ' · STALE' : ''} · click to chart`}>
+        <span className="s">{a.id}</span><span className={`p ${stale ? 'warn' : ''}`}>{px(t?.last)}</span>
+        <span className={`${cls(ch)} ${ch == null ? '' : ch >= 0 ? 'arrow-up' : 'arrow-dn'}`}>{pct(ch)}</span>
+      </div>
+    );
+  });
+  const metric = (k: string, v: React.ReactNode, title?: string) => <div key={k} className="tape-item" title={title}><span className="k">{k}</span><span className="p">{v}</span></div>;
+  items.splice(3, 0,
+    metric('MCAP', <>{usd(g?.totalMcapUsd)} <span className={cls(g?.mcapChange24h)}>{ok(g?.mcapChange24h) ? pct(g.mcapChange24h / 100) : ''}</span></>, g?.source ?? 'CoinGecko unavailable'),
+    metric('BTC.D', `${num(g?.btcDominance, 1)}%`, 'BTC dominance (CoinGecko)'));
+  items.splice(8, 0,
+    metric('F&G', <span className={sent ? (sent.value < 30 ? 'dn' : sent.value > 70 ? 'up' : '') : ''}>{sent ? `${sent.value} ${sent.label}` : '—'}</span>, sent?.source ?? 'unavailable'),
+    metric('24H VOL', usd(g?.totalVolUsd), 'Total crypto volume (CoinGecko)'));
+  items.splice(13, 0,
+    metric('FUNDING', <span className={cls(agg?.avgFundingAnn)}>{ok(agg?.avgFundingAnn) ? pct(agg.avgFundingAnn, 1) : '—'}</span>, 'Mean annualized funding across Kraken Futures perpetuals'),
+    metric('BTC RV', ok(agg?.btcRv24h) ? pct(agg.btcRv24h, 0, false) : '—', 'BTC 24h realized volatility, annualized'),
+    metric('BREADTH', agg ? `${agg.breadthUp24h}/${agg.n} up` : '—', 'Tracked assets up over 24h'),
+    metric('LIQ 15M', usd(agg?.liq15mUsd, 1), 'Kraken Futures liquidation prints, last 15 minutes'));
+  return <div className="tape"><div className="tape-track">{items}{items.map((x: any, i) => <span key={`d${i}`} style={{ display: 'contents' }}>{x}</span>)}</div></div>;
 }
 
 export function TopBar() {
-  const m = useStore((s) => s.market);
   const health = useStore((s) => s.health);
   const ws = useStore((s) => s.wsConnected);
   const killed = useStore((s) => s.killed);
+  const eq = useStore((s) => s.equity);
   const sys = usePoll<any>('/system', 30_000).data;
   const llm = sys?.llm;
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  const g = m?.global, agg = m?.aggregates, sent = m?.sentiment;
   const live = health.filter((h: any) => h.status === 'live').length;
   const bad = health.filter((h: any) => ['stale', 'offline'].includes(h.status));
+  const start = sys?.paper?.startingCash ?? 100_000;
+  const ret = eq ? eq.equity / start - 1 : null;
   return (
     <div className="topbar">
       <div className="logo">AXON</div>
-      <div className="tb-mid">
-      <Px id="coinbase:BTC-USD" label="BTC" />
-      <Px id="coinbase:ETH-USD" label="ETH" />
-      <Px id="coinbase:SOL-USD" label="SOL" />
-      <div className="tb-item" title={g ? `${g.source}` : 'CoinGecko unavailable'}><span className="k">MCAP</span>{usd(g?.totalMcapUsd)}<span className={cls(g?.mcapChange24h)}>{ok(g?.mcapChange24h) ? pct(g.mcapChange24h / 100) : ''}</span></div>
-      <div className="tb-item"><span className="k">DOM</span>BTC {num(g?.btcDominance, 1)}% · ETH {num(g?.ethDominance, 1)}%</div>
-      <div className="tb-item"><span className="k">24H VOL</span>{usd(g?.totalVolUsd)}</div>
-      <div className="tb-item" title={sent ? `${sent.source}` : 'unavailable'}><span className="k">F&amp;G</span><span className={sent ? (sent.value < 30 ? 'dn' : sent.value > 70 ? 'up' : '') : ''}>{sent ? `${sent.value} ${sent.label}` : '—'}</span></div>
-      <div className="tb-item" title="Mean annualized funding across Kraken Futures PF_ perpetuals"><span className="k">FUND</span><span className={cls(agg?.avgFundingAnn)}>{ok(agg?.avgFundingAnn) ? pct(agg.avgFundingAnn, 1) : '—'}</span></div>
-      <div className="tb-item" title="Kraken Futures liquidation prints observed since server start"><span className="k">LIQ 15M</span>{usd(agg?.liq15mUsd, 1)}</div>
-      <div className="tb-item" title="BTC 24h realized volatility (annualized) from Coinbase bars"><span className="k">BTC RV</span>{ok(agg?.btcRv24h) ? pct(agg.btcRv24h, 0, false) : '—'}</div>
-      <div className="tb-item"><span className="k">BREADTH</span>{agg ? `${agg.breadthUp24h}/${agg.n}` : '—'}</div>
-      </div>
+      <Tape />
       <div className="tb-right">
         {killed && <div className="tb-item" style={{ background: 'var(--crit)', color: '#000', fontWeight: 800 }}>KILL SWITCH</div>}
-        <div className="tb-item"><span className="b paper">PAPER</span></div>
+        <div className="tb-item" style={{ cursor: 'pointer' }} onClick={() => goto('BOT')} title="Paper account return since start · click for bot performance"><span className="b paper">PAPER</span><span className={cls(ret)} style={{ fontWeight: 800 }}>{pct(ret)}</span></div>
         <div className="tb-item" title={health.map((h: any) => `${h.source}: ${h.status}`).join('\n')}><span className={`dot ${ws ? (bad.length ? 'stale' : 'live') : 'offline'}`} /> FEEDS {live}/{health.length}</div>
-        <div className="tb-item" title={llm ? (llm.status === 'ready' ? `LLM brief synthesis: ${llm.model}. Agents remain deterministic.` : llm.reason) : 'unknown'}><span className="k">AI</span><span className={llm?.status === 'ready' ? 'up' : 'dim'}>{llm?.status === 'ready' ? 'LLM+DET' : 'DET ONLY'}</span></div>
-        <div className="tb-item amb">{new Date(now).toISOString().slice(11, 19)} UTC</div>
+        <div className="tb-item" title={llm ? (llm.status === 'ready' ? `LLM brief synthesis: ${llm.model}. Agents remain deterministic.` : llm.reason) : 'unknown'}><span className="k">AI</span><span className={llm?.status === 'ready' ? 'up' : 'dim'}>{llm?.status === 'ready' ? 'LLM+DET' : 'DET'}</span></div>
+        <div className="tb-item amb" style={{ fontWeight: 800 }}>{new Date(now).toISOString().slice(11, 19)} UTC</div>
       </div>
     </div>
   );

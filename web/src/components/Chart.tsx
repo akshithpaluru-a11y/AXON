@@ -2,8 +2,8 @@
 // scale, indicators (shared, unit-tested implementations), persistent drawings, server-side alerts, paper
 // position levels and fill markers. Source, coverage and staleness are always labelled.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createChart, CandlestickSeries, BarSeries, LineSeries, AreaSeries, HistogramSeries, createSeriesMarkers, PriceScaleMode, CrosshairMode,
-  type IChartApi, type ISeriesApi, type UTCTimestamp, type IPriceLine, type ISeriesMarkersPluginApi, type Time } from 'lightweight-charts';
+import { createChart, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, HistogramSeries, createSeriesMarkers, PriceScaleMode, CrosshairMode,
+  type IChartApi, type ISeriesApi, type UTCTimestamp, type IPriceLine, type ISeriesMarkersPluginApi, type ITextWatermarkPluginApi, type Time } from 'lightweight-charts';
 import type { Candle } from '../../../shared/types';
 import { ema, sma, bollinger, rsi, macd, vwap, ichimoku, heikinAshi } from '../../../shared/indicators';
 import { api, post, put, del } from '../lib/api';
@@ -17,7 +17,9 @@ const TF_SEC: Record<string, number> = { '1s': 1, '5s': 5, '15s': 15, '30s': 30,
 type ChartType = 'candle' | 'bar' | 'line' | 'area' | 'heikin';
 const IND = ['VOL', 'EMA20', 'EMA50', 'EMA200', 'BB', 'VWAP', 'ICHI', 'RSI', 'MACD'] as const;
 type Ind = (typeof IND)[number];
-const COL = { up: '#1fd18a', dn: '#ff4d5e', grid: '#0f151c', tx: '#8b97a5', amber: '#ffb000', blue: '#3ea6ff', violet: '#a78bfa', cyan: '#34d6e6', pink: '#f472b6' };
+const COL = { up: '#13e08a', dn: '#ff3d55', grid: '#0b1118', tx: '#8f9cab', amber: '#ffa21a', blue: '#2f9bff', violet: '#b18cff', cyan: '#22d3ee', pink: '#f472b6' };
+const VUP = 'rgba(19,224,138,.38)', VDN = 'rgba(255,61,85,.38)';
+const COMPACT_TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 
 const ts = (ms: number) => Math.floor(ms / 1000) as UTCTimestamp;
 const line = (vals: number[], times: number[]) => vals.map((v, i) => (Number.isFinite(v) ? { time: ts(times[i]), value: v } : { time: ts(times[i]) })) as any[];
@@ -35,11 +37,12 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
   const loadingMore = useRef(false);
   const exhausted = useRef(false);
   const pendingA = useRef<{ t: number; p: number } | null>(null);
+  const wmRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
 
   const [tf, setTf] = useState<string>(() => localStorage.getItem(`axon.tf.${storageKey}`) ?? initialTf);
   const [type, setType] = useState<ChartType>(() => (localStorage.getItem(`axon.ct.${storageKey}`) as ChartType) ?? 'candle');
   const [logScale, setLog] = useState(false);
-  const [inds, setInds] = useState<Set<Ind>>(() => new Set(JSON.parse(localStorage.getItem(`axon.ind.${storageKey}`) ?? (compact ? '["VOL"]' : '["VOL","EMA20","EMA50"]'))));
+  const [inds, setInds] = useState<Set<Ind>>(() => new Set(JSON.parse(localStorage.getItem(`axon.ind2.${storageKey}`) ?? (compact ? '["VOL","EMA20","EMA50","RSI"]' : '["VOL","EMA20","EMA50","BB","RSI","MACD"]'))));
   const [tool, setTool] = useState<DrawType | 'alert' | null>(null);
   const [meta, setMeta] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -54,20 +57,21 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
 
   useEffect(() => { localStorage.setItem(`axon.tf.${storageKey}`, tf); }, [tf, storageKey]);
   useEffect(() => { localStorage.setItem(`axon.ct.${storageKey}`, type); }, [type, storageKey]);
-  useEffect(() => { localStorage.setItem(`axon.ind.${storageKey}`, JSON.stringify([...inds])); }, [inds, storageKey]);
+  useEffect(() => { localStorage.setItem(`axon.ind2.${storageKey}`, JSON.stringify([...inds])); }, [inds, storageKey]);
 
   // ---- chart lifecycle
   useEffect(() => {
     const chart = createChart(box.current!, {
       autoSize: true,
-      layout: { background: { color: '#05070a' }, textColor: COL.tx, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#1d2630' } },
+      layout: { background: { color: '#000' }, textColor: COL.tx, fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 10, panes: { separatorColor: '#16202b' } },
       grid: { vertLines: { color: COL.grid }, horzLines: { color: COL.grid } },
-      crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: '#1d2630' },
-      timeScale: { borderColor: '#1d2630', timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' }, horzLine: { color: '#ff9f0a88', labelBackgroundColor: '#ff8a00' } },
+      rightPriceScale: { borderColor: '#16202b' },
+      timeScale: { borderColor: '#16202b', timeVisible: true, secondsVisible: false, rightOffset: 6 },
       localization: { timeFormatter: (t: number) => new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ') + 'Z' },
     });
     chartRef.current = chart;
+    wmRef.current = createTextWatermark(chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [{ text: '', color: 'rgba(255,162,26,0.07)', fontSize: compact ? 42 : 72, fontStyle: 'bold' }] });
     drawRef.current = new DrawingsPrimitive(() => dataRef.current.map((c) => c.t / 1000), () => TF_SEC[S.current.tf] ?? 60);
     chart.subscribeCrosshairMove((p) => {
       const d = p.time ? dataRef.current.find((c) => c.t / 1000 === p.time) ?? null : null;
@@ -104,6 +108,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
 
   useEffect(() => { mainRef.current?.priceScale().applyOptions({ mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal }); }, [logScale, type]);
   useEffect(() => { chartRef.current?.applyOptions({ timeScale: { secondsVisible: TF_SEC[tf] < 60 } }); }, [tf]);
+  useEffect(() => { wmRef.current?.applyOptions({ lines: [{ text: `${sym(id)} · ${tf}`, color: 'rgba(255,162,26,0.07)', fontSize: compact ? 42 : 72, fontStyle: 'bold' }] }); }, [id, tf, compact]);
 
   // ---- data load + live subscription
   useEffect(() => {
@@ -135,7 +140,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
       if (S.current.type === 'heikin' || Date.now() - lastInd > 1000) { lastInd = Date.now(); renderAll(false); }
       else {
         mainRef.current?.update(toMain(merged));
-        volRef.current?.update({ time: ts(merged.t), value: merged.v, color: merged.c >= merged.o ? 'rgba(31,209,138,.35)' : 'rgba(255,77,94,.35)' });
+        volRef.current?.update({ time: ts(merged.t), value: merged.v, color: merged.c >= merged.o ? VUP : VDN });
       }
     });
     void loadDrawings();
@@ -169,32 +174,32 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
     if (inds.has('VOL')) {
       const v = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       v.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-      v.setData(data.map((c) => ({ time: ts(c.t), value: c.v, color: c.c >= c.o ? 'rgba(31,209,138,.35)' : 'rgba(255,77,94,.35)' })));
+      v.setData(data.map((c) => ({ time: ts(c.t), value: c.v, color: c.c >= c.o ? VUP : VDN })));
       volRef.current = v;
     }
     if (data.length) {
       if (inds.has('EMA20')) add(ema(close, 20), COL.blue);
       if (inds.has('EMA50')) add(ema(close, 50), COL.violet);
       if (inds.has('EMA200')) add(ema(close, 200), COL.pink, 0, 2);
-      if (inds.has('BB')) { const b = bollinger(close, 20, 2); add(b.upper, '#5d6977'); add(b.mid, '#8b97a5'); add(b.lower, '#5d6977'); }
+      if (inds.has('BB')) { const b = bollinger(close, 20, 2); add(b.upper, 'rgba(34,211,238,.55)'); add(b.mid, 'rgba(255,210,63,.45)'); add(b.lower, 'rgba(34,211,238,.55)'); }
       if (inds.has('VWAP') && TF_SEC[tf] < 86400) add(vwap(data), COL.cyan, 0, 2);
       if (inds.has('ICHI')) {
         const ic = ichimoku(data.map((c) => c.h), data.map((c) => c.l), close);
         const step = (TF_SEC[tf] ?? 60) * 1000;
         const ext = [...times, ...Array.from({ length: ic.displacement }, (_, k) => times[times.length - 1] + (k + 1) * step)];
-        add(ic.tenkan, '#3ea6ff'); add(ic.kijun, '#ff8c00'); add(ic.spanA, 'rgba(31,209,138,.7)', 0, 1, ext); add(ic.spanB, 'rgba(255,77,94,.7)', 0, 1, ext);
+        add(ic.tenkan, '#3ea6ff'); add(ic.kijun, '#ff8c00'); add(ic.spanA, 'rgba(19,224,138,.7)', 0, 1, ext); add(ic.spanB, 'rgba(255,61,85,.7)', 0, 1, ext);
       }
       let pane = 1;
       if (inds.has('RSI')) {
-        const s = add(rsi(close, 14), COL.amber, pane);
-        s.createPriceLine({ price: 70, color: '#5b1b23', lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
-        s.createPriceLine({ price: 30, color: '#14543a', lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+        const s = add(rsi(close, 14), COL.cyan, pane, 1);
+        s.createPriceLine({ price: 70, color: 'rgba(255,61,85,.55)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '70' });
+        s.createPriceLine({ price: 30, color: 'rgba(19,224,138,.55)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '30' });
         pane++;
       }
       if (inds.has('MACD')) {
         const m = macd(close);
         const h = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, pane);
-        h.setData(m.hist.map((v, i) => (Number.isFinite(v) ? { time: ts(times[i]), value: v, color: v >= 0 ? 'rgba(31,209,138,.6)' : 'rgba(255,77,94,.6)' } : { time: ts(times[i]) })) as any);
+        h.setData(m.hist.map((v, i) => (Number.isFinite(v) ? { time: ts(times[i]), value: v, color: v >= 0 ? (v >= (m.hist[i - 1] ?? -Infinity) ? '#13e08a' : 'rgba(19,224,138,.4)') : (v <= (m.hist[i - 1] ?? Infinity) ? '#ff3d55' : 'rgba(255,61,85,.4)') } : { time: ts(times[i]) })) as any);
         indRef.current.push(h);
         add(m.line, COL.blue, pane); add(m.signal, COL.amber, pane);
       }
@@ -301,7 +306,7 @@ export function Chart({ id, initialTf = '1h', storageKey = 'main', compact = fal
       <div className="chart-tb">
         <span className="amb" style={{ fontWeight: 700, marginRight: 4 }}>{sym(id)}</span>
         <span className="dim2" style={{ marginRight: 4 }}>{id.split(':')[0]}</span>
-        {TFS.map((t) => <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>{t}</button>)}
+        {(compact ? COMPACT_TFS : TFS).map((t) => <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>{t}</button>)}
         <span className="sep" />
         {(['candle', 'bar', 'heikin', 'line', 'area'] as ChartType[]).map((t) => <button key={t} className={type === t ? 'on' : ''} onClick={() => setType(t)}>{t === 'heikin' ? 'HA' : t}</button>)}
         <button className={logScale ? 'on' : ''} onClick={() => setLog(!logScale)}>log</button>

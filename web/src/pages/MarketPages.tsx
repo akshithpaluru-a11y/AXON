@@ -1,87 +1,115 @@
 import { Fragment, useMemo, useState } from 'react';
 import { usePoll, useStore, select, goto } from '../lib/store';
-import { px, pct, usd, cls, num, ago, tUtc, dUtc, bps, ok } from '../lib/fmt';
+import { px, pct, usd, cls, num, ago, dUtc, bps, ok, heat } from '../lib/fmt';
 import { Card, Badge } from '../components/Layout';
 import { Chart } from '../components/Chart';
+import { WorldClock } from '../components/WorldClock';
+import { NormChart } from '../components/NormChart';
+import { Spark, Donut } from '../components/Spark';
 
 const color = (r: number | null | undefined) => {
-  if (!ok(r)) return '#1a2028';
+  if (!ok(r)) return '#111821';
   const k = Math.max(-1, Math.min(1, r / 0.08));
-  return k >= 0 ? `rgba(31,209,138,${0.15 + 0.7 * k})` : `rgba(255,77,94,${0.15 + 0.7 * -k})`;
+  return k >= 0 ? `rgba(var(--upbg),${0.22 + 0.7 * k})` : `rgba(var(--dnbg),${0.22 + 0.7 * -k})`;
 };
+const EMPTY: any[] = [];
 
+/** Bloomberg launchpad: world clocks, heat-cell monitor with sparklines, main chart, normalized performance,
+ *  market-cap treemap and breadth. Every number is from a live or official source; gaps show as —. */
 export function MktPage() {
   const m = useStore((s) => s.market);
   const tickers = useStore((s) => s.tickers);
   const sel = useStore((s) => s.selected);
+  const sparks = usePoll<any>('/sparks?tf=1h&n=24', 60_000).data;
   const [sort, setSort] = useState<string>('mcap');
   const rows = useMemo(() => {
-    const a = [...(m?.assets ?? [])];
-    const key = (x: any) => sort === 'mcap' ? x.meta?.mcap ?? 0 : sort === 'ret24h' ? x.ret24h ?? -9 : sort === 'ret1h' ? x.ret1h ?? -9 : sort === 'rv' ? x.rv24h ?? 0 : x.funding ?? -9;
+    const a = [...(m?.assets ?? EMPTY)];
+    const key = (x: any) => sort === 'mcap' ? x.meta?.mcap ?? 0 : sort === 'ret24h' ? x.ret24h ?? -9 : sort === 'ret1h' ? x.ret1h ?? -9 : sort === 'ret7d' ? x.meta?.change7d ?? -999 : x.rv24h ?? 0;
     return a.sort((x, y) => key(y) - key(x));
   }, [m, sort]);
-  const H = ({ k, children }: { k: string; children: React.ReactNode }) => <th className="r" style={{ cursor: 'pointer', color: sort === k ? 'var(--amber)' : undefined }} onClick={() => setSort(k)}>{children}</th>;
+  const H = ({ k, children }: { k: string; children: React.ReactNode }) => <th className="r" style={{ cursor: 'pointer', textDecoration: sort === k ? 'underline' : undefined }} onClick={() => setSort(k)}>{children}{sort === k ? ' ▾' : ''}</th>;
+  const ag = m?.aggregates;
+  const up = ag?.breadthUp24h ?? 0, n = ag?.n ?? 0;
   return (
-    <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gridTemplateRows: '1fr', height: '100%', padding: 6 }}>
-      <Card title="Cross-asset monitor" right={<span className="dim2">as of {ago(m?.asOf)} ago · click a row to chart</span>}>
-        <table className="t">
-          <thead><tr><th>Asset</th><th>Sector</th><th className="r">Price</th><H k="ret1h">1h</H><H k="ret24h">24h</H><th className="r">7d</th><H k="rv">RV 24h</H><H k="fund">Fund 1h</H><H k="mcap">Mkt cap</H><th>Regime</th></tr></thead>
-          <tbody>
-            {rows.map((a: any) => {
-              const id = `coinbase:${a.id}-USD`;
-              return (
-                <tr key={a.id} className={sel === id ? 'sel' : ''} onClick={() => select(id)} style={{ cursor: 'pointer' }}>
-                  <td><span className="amb">{a.id}</span> <span className="dim2">{a.name}</span></td>
-                  <td className="dim">{a.sector}</td>
-                  <td className="r">{px(tickers[id]?.last ?? a.price)}</td>
-                  <td className={`r ${cls(a.ret1h)}`}>{pct(a.ret1h)}</td>
-                  <td className={`r ${cls(a.ret24h)}`}>{pct(a.ret24h)}</td>
-                  <td className={`r ${cls(a.meta?.change7d)}`}>{ok(a.meta?.change7d) ? pct(a.meta.change7d / 100) : '—'}</td>
-                  <td className="r">{pct(a.rv24h, 0, false)}</td>
-                  <td className={`r ${cls(a.funding)}`}>{ok(a.funding) ? pct(a.funding, 4) : '—'}</td>
-                  <td className="r">{usd(a.meta?.mcap)}</td>
-                  <td>{a.regime ? <span title={`confidence ${(a.regime.confidence * 100).toFixed(0)}% (coverage-based)`}>{a.regime.trend}/{a.regime.vol}</span> : '—'}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        <div className="note" style={{ padding: 6 }}>Prices: Coinbase live. Returns, RV, regime: Coinbase official bars. Funding: Kraken Futures relative hourly rate. 7d and market cap: CoinGecko.</div>
-      </Card>
-      <div className="grid" style={{ gridTemplateRows: '1fr auto', minHeight: 0 }}>
-        <div className="card" style={{ minHeight: 0 }}><Chart id={sel} storageKey="mkt" compact initialTf="15m" /></div>
-        <Card title="Market state">
-          <div className="row" style={{ alignItems: 'stretch' }}>
-            <div className="stat"><span className="k">Breadth 24h</span><span className="v">{m?.aggregates ? `${m.aggregates.breadthUp24h}/${m.aggregates.n}` : '—'}</span></div>
-            <div className="stat"><span className="k">Median 24h</span><span className={`v ${cls(m?.aggregates?.medianRet24h)}`}>{pct(m?.aggregates?.medianRet24h)}</span></div>
-            <div className="stat"><span className="k">Dispersion</span><span className="v">{pct(m?.aggregates?.dispersion, 1, false)}</span></div>
-            <div className="stat"><span className="k">F&amp;G</span><span className="v">{m?.sentiment ? `${m.sentiment.value}` : '—'}</span><span className="dim2">{m?.sentiment?.label}</span></div>
-            <div className="stat"><span className="k">Liq since start</span><span className="v">{usd(m?.aggregates?.liqTotalUsd, 1)}</span><span className="dim2">since {tUtc(m?.aggregates?.liqSince)}Z</span></div>
+    <div className="lp" style={{ gridTemplateRows: 'auto minmax(0, 1.2fr) minmax(0, 1fr)', gridTemplateColumns: 'minmax(380px, 1.1fr) 1fr minmax(230px, .62fr)' }}>
+      <div style={{ gridColumn: '1 / -1' }}><WorldClock /></div>
+      <div className="panel" style={{ gridRow: '2 / 4' }}>
+        <div className="ph"><span className="ttl">Crypto monitor</span><div className="sp"><span className="dim2">{ago(m?.asOf)} ago · click to chart</span></div></div>
+        <div className="pb">
+          <table className="t">
+            <thead><tr><th>Asset</th><th className="r">Last</th><H k="ret1h">1H</H><H k="ret24h">24H</H><H k="ret7d">7D</H><th style={{ width: 84 }}>24H trend</th><H k="mcap">Cap</H></tr></thead>
+            <tbody>
+              {rows.map((a: any) => {
+                const id = `coinbase:${a.id}-USD`;
+                const live = tickers[id]?.last ?? a.price;
+                const s7 = ok(a.meta?.change7d) ? a.meta.change7d / 100 : null;
+                return (
+                  <tr key={a.id} className={sel === id ? 'sel' : ''} onClick={() => select(id)} onDoubleClick={() => goto('CHART')} style={{ cursor: 'pointer' }} title={`${a.name} · ${a.sector} · regime ${a.regime ? `${a.regime.trend}/${a.regime.vol}` : 'unknown'} · double-click for full chart`}>
+                    <td><b className="amb">{a.id}</b> <span className="dim2" style={{ fontSize: 10 }}>{a.regime?.trend === 'trending_up' ? <span className="up">▲</span> : a.regime?.trend === 'trending_down' ? <span className="dn">▼</span> : a.regime ? '↔' : ''}</span></td>
+                    <td className="r" style={{ color: '#fff', fontWeight: 600 }}>{px(live)}</td>
+                    <td className="r"><span className="hc" style={heat(a.ret1h, 0.015)}>{pct(a.ret1h)}</span></td>
+                    <td className="r"><span className="hc" style={heat(a.ret24h, 0.06)}>{pct(a.ret24h)}</span></td>
+                    <td className="r"><span className="hc" style={heat(s7, 0.12)}>{pct(s7)}</span></td>
+                    <td><Spark data={(sparks?.series?.[a.id] ?? EMPTY).map((p: any) => p.c)} w={80} h={18} /></td>
+                    <td className="r dim">{usd(a.meta?.mcap, 1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="note" style={{ padding: '4px 8px' }}>Last: Coinbase live. 1H/24H: Coinbase official bars. 7D and cap: CoinGecko. Trend: last 24 hourly closes.</div>
+        </div>
+      </div>
+      <div className="panel" style={{ gridColumn: '2 / 4' }}><Chart id={sel} storageKey="mkt" compact initialTf="15m" /></div>
+      <NormChart />
+      <div className="col" style={{ gap: 6, minHeight: 0 }}>
+        <div className="panel" style={{ flex: 'none' }}>
+          <div className="ph"><span className="ttl">Market pulse</span></div>
+          <div className="row" style={{ padding: '8px 10px', gap: 12, alignItems: 'center' }}>
+            <Donut size={78} thick={11} parts={[{ v: up, c: '#13e08a', label: `${up} up` }, { v: n - up, c: '#ff3d55', label: `${n - up} down` }]} center={<><b style={{ fontSize: 16, color: '#fff' }}>{n ? `${up}/${n}` : '—'}</b><span className="dim2" style={{ fontSize: 9 }}>UP 24H</span></>} />
+            <div className="col" style={{ gap: 6 }}>
+              <div><div className="k-lbl">Median 24h</div><div className={`big-num ${cls(ag?.medianRet24h)}`} style={{ fontSize: 20 }}>{pct(ag?.medianRet24h)}</div></div>
+              <div className="row" style={{ gap: 14 }}>
+                <div><div className="k-lbl">Fear &amp; greed</div><b style={{ color: m?.sentiment ? (m.sentiment.value < 30 ? 'var(--dn)' : m.sentiment.value > 70 ? 'var(--up)' : '#fff') : undefined }}>{m?.sentiment ? `${m.sentiment.value} ${m.sentiment.label}` : '—'}</b></div>
+                <div><div className="k-lbl">Dispersion</div><b>{pct(ag?.dispersion, 1, false)}</b></div>
+              </div>
+            </div>
           </div>
-          {m?.brief && <div className="note" style={{ fontSize: 12, color: 'var(--tx)' }}>{m.brief.text}</div>}
-        </Card>
+        </div>
+        <div className="panel"><div className="ph"><span className="ttl">Market map</span><div className="sp"><span className="dim2">size cap · colour 24h</span></div></div><div style={{ flex: 1, minHeight: 0, position: 'relative' }}><Treemap /></div></div>
       </div>
     </div>
   );
 }
 
-/** Squarified treemap of 24h performance, sized by CoinGecko market cap. */
-export function HeatPage() {
+/** Squarified treemap of 24h performance, sized by CoinGecko market cap. Font scales with the tile. */
+export function Treemap() {
   const m = useStore((s) => s.market);
-  const [box, setBox] = useState<{ w: number; h: number }>({ w: 1000, h: 600 });
-  const items = (m?.assets ?? []).filter((a: any) => ok(a.meta?.mcap)).map((a: any) => ({ a, v: a.meta.mcap as number })).sort((x: any, y: any) => y.v - x.v);
+  const [box, setBox] = useState<{ w: number; h: number }>({ w: 300, h: 200 });
+  const items = (m?.assets ?? EMPTY).filter((a: any) => ok(a.meta?.mcap)).map((a: any) => ({ a, v: a.meta.mcap as number })).sort((x: any, y: any) => y.v - x.v);
   const rects = squarify(items, 0, 0, box.w, box.h);
   return (
-    <div className="col" style={{ height: '100%' }}>
-    <div style={{ flex: 1, minHeight: 0, position: 'relative' }} ref={(el) => { if (el && (Math.abs(el.clientWidth - box.w) > 4 || Math.abs(el.clientHeight - box.h) > 4)) setBox({ w: el.clientWidth, h: el.clientHeight }); }}>
-      {!items.length && <div className="empty">Market caps unavailable (CoinGecko). The heatmap needs real market-cap weights and is not drawn without them.</div>}
-      {rects.map(({ item, x, y, w, h }: any) => (
-        <div key={item.a.id} className="treemap-cell" style={{ left: x, top: y, width: w, height: h, background: color(item.a.ret24h) }} onClick={() => { select(`coinbase:${item.a.id}-USD`); goto('CHART'); }} title={`${item.a.name} · mcap ${usd(item.v)} · 24h ${pct(item.a.ret24h)}`}>
-          <b>{item.a.id}</b>{w > 70 && <span>{pct(item.a.ret24h)}</span>}{w > 110 && h > 50 && <div className="dim" style={{ color: '#ddd' }}>{usd(item.v, 1)}</div>}
-        </div>
-      ))}
+    <div style={{ position: 'absolute', inset: 0 }} ref={(el) => { if (el && (Math.abs(el.clientWidth - box.w) > 4 || Math.abs(el.clientHeight - box.h) > 4)) setBox({ w: el.clientWidth, h: el.clientHeight }); }}>
+      {!items.length && <div className="empty">Market caps unavailable (CoinGecko). The map needs real market-cap weights and is not drawn without them.</div>}
+      {rects.map(({ item, x, y, w, h }: any) => {
+        const f = Math.max(9, Math.min(38, Math.min(w / 3.2, h / 2.6)));
+        return (
+          <div key={item.a.id} className="treemap-cell" style={{ left: x, top: y, width: w, height: h, background: color(item.a.ret24h) }} onClick={() => { select(`coinbase:${item.a.id}-USD`); goto('CHART'); }} title={`${item.a.name} · mcap ${usd(item.v)} · 24h ${pct(item.a.ret24h)}`}>
+            <b style={{ fontSize: f }}>{item.a.id}</b>
+            {w > 44 && h > 30 && <span className="tm-ch" style={{ fontSize: Math.max(9, f * 0.55) }}>{pct(item.a.ret24h)}</span>}
+            {w > 110 && h > 70 && <span className="tm-sub">{usd(item.v, 1)}</span>}
+          </div>
+        );
+      })}
     </div>
-      <div className="note" style={{ padding: '3px 8px', textAlign: 'right' }}>Size: CoinGecko market cap · Colour: 24h return from Coinbase bars (±8% saturates)</div>
+  );
+}
+
+export function HeatPage() {
+  return (
+    <div className="col" style={{ height: '100%', padding: 6, gap: 4, background: '#000' }}>
+      <div style={{ flex: 1, minHeight: 0, position: 'relative' }}><Treemap /></div>
+      <div className="note" style={{ padding: '2px 4px', textAlign: 'right' }}>Size: CoinGecko market cap · Colour: 24h return from Coinbase bars (±8% saturates) · click a tile to chart it</div>
     </div>
   );
 }

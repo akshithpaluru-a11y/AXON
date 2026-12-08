@@ -14,6 +14,7 @@ export const PAGES: PageDef[] = [
   { code: 'REGIME', name: 'Regime', desc: 'Trend / volatility / liquidity regime per asset with contributors' },
   { code: 'ALPHA', name: 'Candidates', desc: 'Strategy signals, orchestrator scoring and every rejection reason' },
   { code: 'AGENT', name: 'Agent Network', desc: 'Agent status, jobs, configuration, pause/resume' },
+  { code: 'BOT', name: 'Bot Performance', desc: 'How the bot is doing: account return, every buy and sell, % per trade, keep/improve/retire reviews' },
   { code: 'EXEC', name: 'Execution', desc: 'Paper orders, fills, state machine, slippage and latency' },
   { code: 'RISK', name: 'Risk', desc: 'Risk policy, gate decisions, kill switch, flatten' },
   { code: 'PORT', name: 'Portfolio', desc: 'Paper positions, equity curve, performance by strategy' },
@@ -25,6 +26,7 @@ export const PAGES: PageDef[] = [
   { code: 'WHALE', name: 'Whales', desc: 'Large exchange prints (observed)', partial: 'On-chain whale/wallet tracking is blocked: no on-chain provider configured. Only exchange-reported large trades are shown.' },
   { code: 'OPT', name: 'Options', desc: 'Options volatility surface', blocked: 'No options data source is available in this build. Deribit (the main crypto options venue) restricts US persons, and no licensed alternative is configured. Nothing is simulated.' },
   { code: 'CAL', name: 'Calendar', desc: 'Economic and token-event calendar', blocked: 'No calendar provider is configured (macro calendars and token unlock schedules require a licensed feed). Federal Reserve press releases appear in NEWS.' },
+  { code: 'GUIDE', name: 'Instruction Sheet', desc: 'How to read AXON, how the bot trades, keyboard, colours, setup' },
   { code: 'SYS', name: 'System', desc: 'Data source health, latency, logs and audit trail' },
 ];
 export const pageByCode = new Map(PAGES.map((p) => [p.code, p]));

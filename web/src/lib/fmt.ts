@@ -47,3 +47,11 @@ export const cq = (x: number | null | undefined) => {
   if (a < 10_000) return x.toFixed(0);
   return `${(x / 1000).toFixed(0)}k`;
 };
+
+/** Bloomberg-style heat cell: faint tint with coloured text for small moves, solid fill with white text for big ones. */
+export function heat(r: number | null | undefined, sat = 0.05): { background?: string; color?: string } {
+  if (!ok(r) || r === 0) return {};
+  const k = Math.max(-1, Math.min(1, r / sat));
+  const a = 0.14 + 0.76 * Math.abs(k);
+  return { background: `rgba(var(${k >= 0 ? '--upbg' : '--dnbg'}),${a.toFixed(3)})`, color: Math.abs(k) > 0.33 ? '#fff' : k >= 0 ? 'var(--up)' : 'var(--dn)' };
+}

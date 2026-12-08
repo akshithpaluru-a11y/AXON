@@ -16,6 +16,7 @@ import { REGIME_METHOD } from '../analytics/regime';
 import { listAlerts, createAlert, cancelAlert } from '../market/alerts';
 import { getDb, j, pj } from '../core/db';
 import { now } from '../core/util';
+import { bars } from '../analytics/bars';
 
 const inst = (id: string | null) => { const i = instrumentById.get(need(id, 'id')); if (!i) throw new ApiError(404, 'unknown instrument'); return i; };
 
@@ -27,6 +28,16 @@ get('/candles', async (_r, _p, url) => {
   if (!isTimeframe(tf)) throw new ApiError(400, 'bad timeframe');
   const end = q(url, 'end') ? Number(q(url, 'end')) : undefined;
   return getCandles(i.id, tf, end, qn(url, 'limit', 500, 10, 1500));
+});
+
+// Recent official closes for every tracked asset, for sparklines and normalized-performance charts.
+get('/sparks', (_r, _p, url) => {
+  const tf = q(url, 'tf') ?? '1h';
+  if (tf !== '5m' && tf !== '15m' && tf !== '1h') throw new ApiError(400, 'tf must be 5m, 15m or 1h');
+  const n = qn(url, 'n', 48, 2, 300);
+  const series: Record<string, { t: number; c: number }[]> = {};
+  for (const a of ASSETS) series[a.id] = bars(a.id, tf).slice(-n).map((b) => ({ t: b.t, c: b.c }));
+  return { asOf: now(), tf, source: 'Coinbase official closed bars', series };
 });
 
 get('/tickers', () => {
