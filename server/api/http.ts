@@ -15,7 +15,8 @@ export const del = (path: string, h: Handler) => routes.push({ method: 'DELETE',
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-export const isLocalOrigin = (o: string | null) => !o || LOCAL_ORIGIN.test(o);
+/** A local origin, or the deployment's own public origin (AXON_PUBLIC_ORIGIN, e.g. https://axon-x.fly.dev). */
+export const isLocalOrigin = (o: string | null) => !o || LOCAL_ORIGIN.test(o) || (!!process.env.AXON_PUBLIC_ORIGIN && o === process.env.AXON_PUBLIC_ORIGIN);
 
 const bucket = { tokens: 60, last: Date.now() };
 function allowMutation() {

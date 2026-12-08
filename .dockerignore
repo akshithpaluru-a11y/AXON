@@ -1,0 +1,12 @@
+# Never ship secrets, local data or build output into the image.
+.env
+.env.*
+!.env.example
+data/
+node_modules/
+web/dist/
+*.log
+.git/
+.gstack/
+tests/
+docs/

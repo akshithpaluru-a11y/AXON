@@ -5,6 +5,7 @@ import { log, now } from './core/util';
 import { INSTRUMENTS, ASSET_IDS, primaryId } from './core/registry';
 import { boot, waitFor } from './boot';
 import { dispatch, isLocalOrigin } from './api/http';
+import { createGate, MIN_PASSWORD_LEN } from './api/gate';
 import { wsHandlers, startWs } from './api/ws';
 import './api/routes-market';
 import './api/routes-trading';
@@ -32,7 +33,13 @@ import { existsSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 
 const PORT = Number(process.env.AXON_PORT ?? 7340);
-const HOST = '127.0.0.1';
+const HOST = process.env.AXON_HOST ?? '127.0.0.1';
+const gate = createGate();
+// Fail closed: a server reachable beyond this machine must have a strong dashboard password.
+if (!/^(127\.0\.0\.1|localhost|::1)$/.test(HOST) && !(gate.on && (process.env.AXON_PASSWORD ?? '').length >= MIN_PASSWORD_LEN)) {
+  console.error(`AXON_HOST=${HOST} exposes AXON beyond this machine; set AXON_PASSWORD (${MIN_PASSWORD_LEN}+ characters) first. Refusing to start.`);
+  process.exit(1);
+}
 const SERVE_WEB = process.env.AXON_SERVE_WEB === '1';
 const DIST = join(import.meta.dir, '..', 'web', 'dist');
 
@@ -65,6 +72,9 @@ const server = Bun.serve({
   idleTimeout: 120,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    if (url.pathname === '/healthz') return new Response('ok');
+    const denied = await gate.handle(req, url);
+    if (denied) return denied;
     if (url.pathname === '/ws') {
       if (!isLocalOrigin(req.headers.get('origin'))) return new Response('forbidden', { status: 403 });
       return (srv as any).upgrade(req, { data: { subs: new Set<string>() } }) ? undefined : new Response('upgrade failed', { status: 400 });
@@ -101,6 +111,10 @@ async function main() {
       return ok ? ['ok', `live; ${n} books, BTC ${hub.tickers.get('coinbase:BTC-USD')?.last}`] : ['fail', 'no ticker/book within 20s'];
     }),
     boot.run('kraken', async () => {
+      if (process.env.AXON_KRAKEN_BOOKS === '0') {
+        const ok = await waitFor(() => !!hub.tickers.get('kraken:BTC/USD')?.last, 25_000);
+        return ok ? ['ok', 'live (ticker + trades; book feed off to save CPU)'] : ['warn', 'no ticker within 25s'];
+      }
       const ok = await waitFor(() => krakenStats.checksumOk > 0, 25_000);
       return ok ? ['ok', `live; ${krakenStats.checksumOk} checksums verified, ${krakenStats.checksumFail} mismatches`] : ['warn', 'no verified book within 25s'];
     }),

@@ -8,7 +8,10 @@ import { health } from '../market/health';
 import { L2Book, krakenChecksum } from '../market/book';
 import { WsClient } from './ws';
 
-const h = health('kraken', 15_000, 'Kraken Spot WS v2 (ticker, trade, book depth 25 + checksum)');
+// AXON_KRAKEN_BOOKS=0 skips the depth-25 book feed (~85% of all inbound messages). Trading uses only Kraken's price
+// (cross-venue deviation); the book is for the terminal's Kraken views. The cloud deployment turns it off to save CPU.
+const BOOKS = process.env.AXON_KRAKEN_BOOKS !== '0';
+const h = health('kraken', 15_000, BOOKS ? 'Kraken Spot WS v2 (ticker, trade, book depth 25 + checksum)' : 'Kraken Spot WS v2 (ticker, trade; book feed off: AXON_KRAKEN_BOOKS=0)');
 const books = new Map<string, L2Book>();
 const precision = new Map<string, { price: number; qty: number }>();
 let client: WsClient | null = null;
@@ -39,7 +42,7 @@ export async function startKraken() {
       const symbol = symbols();
       send({ method: 'subscribe', params: { channel: 'ticker', symbol } });
       send({ method: 'subscribe', params: { channel: 'trade', symbol, snapshot: false } });
-      send({ method: 'subscribe', params: { channel: 'book', symbol, depth: 25 } });
+      if (BOOKS) send({ method: 'subscribe', params: { channel: 'book', symbol, depth: 25 } });
     },
     onMessage: handle,
     // publish the invalidation so no consumer keeps treating the last snapshot as a live book

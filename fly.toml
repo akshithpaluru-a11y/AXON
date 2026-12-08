@@ -1,0 +1,37 @@
+# AXON on Fly.io: one always-on machine so the paper bot trades while the Mac is asleep or offline.
+# Secrets (set by you, never in this file): APCA_API_KEY_ID, APCA_API_SECRET_KEY, AXON_PASSWORD.
+app = "axon-98c10c"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  AXON_PUBLIC_ORIGIN = "https://axon-98c10c.fly.dev"
+
+# The SQLite database (trades, history, strategy registry) survives restarts and deploys on this volume.
+[mounts]
+  source = "axon_data"
+  destination = "/app/data"
+
+[http_service]
+  internal_port = 7340
+  force_https = true
+  # The bot must never be stopped for being idle: no auto-stop, and exactly one machine (two would double-trade).
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "60s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"
