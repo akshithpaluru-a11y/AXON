@@ -36,8 +36,9 @@ npm run dev
 |---|---|
 | `npm start` | Build the UI and serve UI + API on 127.0.0.1:7340 |
 | `npm run dev` | Server + Vite dev server with proxy |
-| `npm test` | 102 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, full trade lifecycle, limit orders (queue model, trade-through, expiry, resting take-profit), backtester (market and limit entries), Alpaca paper mirror (against a fake Alpaca API), news/memory, API security |
+| `npm test` | 123 tests: indicators vs an independent Python reference, candles, order book, risk gate, paper ledger, full trade lifecycle, limit orders (queue model, trade-through, expiry, resting take-profit), backtester (market and limit entries), Alpaca paper mirror (against a fake Alpaca API), news/memory, API security |
 | `bun run scripts/prove-paper-trade.ts` | One complete paper trade on the live Coinbase BTC-USD book (gate → fill → time-stop exit → ledger check) in an isolated database under `data/proof/`. Add `--limit` for a resting post-only entry filled only by real trades |
+| `bun run scripts/check-alpaca.ts [--order]` | Check the Alpaca paper keys in `.env`: account, which coins Alpaca trades, quotes, positions, open orders. `--order` also places one $11 paper limit buy far below the market, reads it back and cancels it |
 | `bun run scripts/compare-entry-styles.ts [days]` | Walk-forward every strategy on real Coinbase 5m history with market entries and with limit entries, side by side (isolated candle cache under `data/proof/`; slow, several minutes per asset) |
 | `npm run typecheck` | Strict TypeScript over server, shared, web, tests |
 | `python3 -I tests/reference/indicators_ref.py` | Regenerate the indicator reference fixture |

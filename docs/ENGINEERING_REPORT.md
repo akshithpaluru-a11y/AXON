@@ -1,7 +1,7 @@
 # AXON engineering report
 
 Build date: 2026-12-07. Scope: the AXON master prompt, the visual reference book and `Axon.Main`.
-Codebase: ~9,500 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 102 tests.
+Codebase: ~9,500 lines of TypeScript plus the Python reference. 24 terminal pages, 10 agents, 123 tests.
 
 ## Summary
 

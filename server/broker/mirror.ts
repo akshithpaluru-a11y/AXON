@@ -18,9 +18,10 @@ import { getDb, audit } from '../core/db';
 import { log, now, uid } from '../core/util';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
 import {
-  AlpacaClient, AlpacaError, PAPER_BASE, alpacaConfigFromEnv, flatSymbol, slashSymbol,
+  AlpacaClient, AlpacaError, PAPER_BASE, MIN_NOTIONAL_USD, alpacaConfigFromEnv, flatSymbol, slashSymbol, floorTo, ceilTo, fmtTo,
   type AlpacaAccount, type AlpacaOrder, type FetchLike,
 } from './alpaca';
+export { floorTo, ceilTo, fmtTo };
 
 export const BROKER = 'alpaca-paper';
 const TERMINAL = new Set(['filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day', 'skipped', 'error']);
@@ -38,9 +39,6 @@ export const alpacaSymbolFor = (instrumentId: string): string | null => {
   const m = /^coinbase:([A-Z0-9]+)-USD$/.exec(instrumentId);
   return m ? `${m[1]}/USD` : null;
 };
-const decimals = (inc: number) => (inc > 0 ? Math.min(9, Math.max(0, Math.ceil(-Math.log10(inc) - 1e-9))) : 9);
-export const floorTo = (x: number, inc: number) => (inc > 0 ? +(Math.floor(x / inc + 1e-9) * inc).toFixed(decimals(inc)) : x);
-export const ceilTo = (x: number, inc: number) => (inc > 0 ? +(Math.ceil(x / inc - 1e-9) * inc).toFixed(decimals(inc)) : x);
 const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
 const num = (s: string | null | undefined) => (s === null || s === undefined || s === '' ? null : Number(s));
 const maskAcct = (n?: string) => (n ? `${n.slice(0, 2)}…${n.slice(-4)}` : '');
@@ -63,7 +61,9 @@ export class AlpacaMirror {
   static fromEnv(env: Record<string, string | undefined> = process.env, fetcher?: FetchLike, opts?: { pollMs?: number; autoPoll?: boolean }) {
     const cfg = alpacaConfigFromEnv(env);
     if (!cfg.ok) { const m = new AlpacaMirror(null, opts); m.state = cfg.state; m.reason = cfg.reason; return m; }
-    return new AlpacaMirror(new AlpacaClient(cfg.keyId, cfg.secret, fetcher), opts);
+    const m = new AlpacaMirror(new AlpacaClient(cfg.keyId, cfg.secret, fetcher), opts);
+    m.state = 'connecting'; m.reason = 'keys found; connects when AXON finishes starting';
+    return m;
   }
 
   get configured() { return this.client !== null; }
@@ -113,8 +113,9 @@ export class AlpacaMirror {
     const msg = (e as Error)?.message ?? String(e);
     this.lastError = { ts: now(), msg };
     log('warn', 'alpaca', msg);
-    // Bad or revoked keys: stop acting rather than retrying every two seconds.
-    if (e instanceof AlpacaError && (e.status === 401 || e.status === 403)) { this.state = 'error'; this.reason = msg; this.stop(); }
+    // Bad or revoked keys: stop acting rather than retrying every two seconds. Alpaca also uses 403 to refuse a single
+    // order (minimum order value, buying power), which must not shut the mirror down, so only a refused READ counts.
+    if (e instanceof AlpacaError && (e.status === 401 || (e.status === 403 && e.method === 'GET'))) { this.state = 'error'; this.reason = msg; this.stop(); }
   }
 
   // ---------- events from AXON's paper engine ----------
@@ -238,8 +239,9 @@ export class AlpacaMirror {
     if (!o) return;
     const symbol = alpacaSymbolFor(o.instrument);
     const cycle = uid('cy');
-    const base = { cycle_id: cycle, role: 'entry' as const, axon_order_id: axonOrderId, symbol: symbol ?? o.instrument, side: 'buy' as const, type: o.type, qty: o.qty, limit_price: o.limit_price };
+    const base = { cycle_id: cycle, role: 'entry' as const, axon_order_id: axonOrderId, symbol: symbol ?? o.instrument, side: (o.side === 'sell' ? 'sell' : 'buy') as 'buy' | 'sell', type: o.type, qty: o.qty, limit_price: o.limit_price };
     const skip = (reason: string) => { this.insertRow({ ...base, status: 'skipped', error: reason }); log('info', 'alpaca', `entry ${axonOrderId} not mirrored: ${reason}`); };
+    if (o.side === 'sell') return skip('Alpaca crypto cannot be shorted: this short runs in the AXON paper engine only');
     if (!symbol) return skip('no Alpaca symbol for this instrument');
     const rules = this.assets.get(symbol);
     if (!rules?.tradable) return skip(`${symbol} is not tradable on Alpaca`);
@@ -258,15 +260,17 @@ export class AlpacaMirror {
     this.account = await this.client!.account();
     this.accountAt = now();
     const buyingPower = Number(this.account.non_marginable_buying_power ?? this.account.cash);
-    const need = qty * (price ?? quote?.ap ?? o.ref_price) * (1 + PAPER_CONFIG.takerFee);
+    const notional = qty * (price ?? quote?.ap ?? o.ref_price);
+    if (notional < MIN_NOTIONAL_USD) return skip(`order value $${notional.toFixed(2)} is below Alpaca's $${MIN_NOTIONAL_USD} minimum`);
+    const need = notional * (1 + PAPER_CONFIG.takerFee);
     if (!(need <= buyingPower)) return skip(`needs $${need.toFixed(2)}; Alpaca paper buying power is $${buyingPower.toFixed(2)}`);
     // Claim the coin before sending, so a crash mid-send still leaves it marked as the mirror's.
     this.setSymbol(symbol, { instrument: o.instrument, state: 'active', cycle_id: cycle, since: now(), note: null });
     const clientId = `axon-e-${uid()}`;
     const row = this.insertRow({ ...base, qty, limit_price: price ?? null, status: 'pending', client_order_id: clientId,
       expires_at: o.type === 'limit' ? now() + paper.policy.limitEntryTtlMs : null });
-    const ok = await this.send(row, { symbol, qty: String(qty), side: 'buy', type: o.type === 'limit' ? 'limit' : 'market', time_in_force: 'gtc',
-      ...(price !== undefined ? { limit_price: String(price) } : {}), client_order_id: clientId });
+    const ok = await this.send(row, { symbol, qty: fmtTo(qty, rules.qtyInc), side: 'buy', type: o.type === 'limit' ? 'limit' : 'market', time_in_force: 'gtc',
+      ...(price !== undefined ? { limit_price: fmtTo(price, rules.pxInc) } : {}), client_order_id: clientId });
     if (!ok && this.openRows(symbol).length === 0) this.setSymbol(symbol, { state: 'flat', note: 'entry refused by Alpaca' });
     audit('alpaca-mirror', 'entry_mirrored', { axonOrderId, symbol, qty, price: price ?? 'market', ok });
   }
@@ -294,11 +298,11 @@ export class AlpacaMirror {
       if (this.openRows(symbol).some((r) => r.id === ours.id)) return; // cancel still pending; the next poll retries
       return this.reconcile(symbol);
     }
-    if (want <= 0 || want < rules.minQty) return;
+    if (want <= 0 || want < rules.minQty || want * price < MIN_NOTIONAL_USD) return; // AXON's exit will close it at market
     const clientId = `axon-t-${uid()}`;
     const row = this.insertRow({ cycle_id: s.cycle_id, role: 'target', axon_order_id: tp.orderId, position_id: pos.id, symbol, side: 'sell', type: 'limit',
       qty: want, limit_price: price, status: 'pending', client_order_id: clientId });
-    await this.send(row, { symbol, qty: String(want), side: 'sell', type: 'limit', time_in_force: 'gtc', limit_price: String(price), client_order_id: clientId });
+    await this.send(row, { symbol, qty: fmtTo(want, rules.qtyInc), side: 'sell', type: 'limit', time_in_force: 'gtc', limit_price: fmtTo(price, rules.pxInc), client_order_id: clientId });
   }
 
   /** AXON holds nothing in this coin: cancel the mirror's orders there and sell what the mirror bought. */
@@ -312,7 +316,9 @@ export class AlpacaMirror {
     const bought = this.boughtNet(s.cycle_id);
     const sellable = Math.min(held, bought);
     const positionId = (getDb().query("SELECT position_id FROM broker_orders WHERE cycle_id=? AND role='entry'").get(s.cycle_id) as any)?.position_id ?? null;
-    if (sellable > 0 && sellable >= (rules?.minQty ?? 0)) {
+    const entryAvg = (getDb().query("SELECT SUM(filled_qty*filled_avg_price)/SUM(filled_qty) AS p FROM broker_orders WHERE cycle_id=? AND side='buy' AND filled_qty>0").get(s.cycle_id) as any)?.p ?? 0;
+    const sellableValue = sellable * entryAvg; // approximate: below Alpaca's $10 minimum it cannot be sold, so it is left as dust
+    if (sellable > 0 && sellable >= (rules?.minQty ?? 0) && sellableValue >= MIN_NOTIONAL_USD) {
       const row = this.insertRow({ cycle_id: s.cycle_id, role: 'exit', position_id: positionId, symbol: s.symbol, side: 'sell', type: 'market', qty: sellable, status: 'pending' });
       if (held <= bought + 1e-12) {
         // Normal case: everything in this coin is the mirror's. Close the whole position (no fee dust left behind).
@@ -325,12 +331,12 @@ export class AlpacaMirror {
         const qty = floorTo(bought * (1 - PAPER_CONFIG.takerFee), rules?.qtyInc ?? 0);
         const clientId = `axon-x-${uid()}`;
         getDb().query('UPDATE broker_orders SET qty=?, client_order_id=? WHERE id=?').run(qty, clientId, row.id);
-        await this.send({ ...row, qty }, { symbol: s.symbol, qty: String(qty), side: 'sell', type: 'market', time_in_force: 'gtc', client_order_id: clientId });
+        await this.send({ ...row, qty }, { symbol: s.symbol, qty: fmtTo(qty, rules?.qtyInc ?? 0), side: 'sell', type: 'market', time_in_force: 'gtc', client_order_id: clientId });
       }
       audit('alpaca-mirror', 'flatten', { symbol: s.symbol, held, bought });
       return;
     }
-    this.setSymbol(s.symbol, { state: 'flat', note: held > 0 && held < (rules?.minQty ?? 0) ? `dust ${held} left (below the minimum order size)` : null });
+    this.setSymbol(s.symbol, { state: 'flat', note: held > 0 ? `${held} left over: below Alpaca's minimum order (size or $${MIN_NOTIONAL_USD} value), so it cannot be sold` : null });
   }
 
   /** After a restart: cancel the mirror's own open orders, refresh its records, and reconcile every coin it opened. */

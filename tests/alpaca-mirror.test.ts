@@ -8,7 +8,7 @@ import { recentLogs } from '../server/core/util';
 import { paper, type EntryRequest } from '../server/trading/paper';
 import { hub } from '../server/market/hub';
 import { health } from '../server/market/health';
-import { alpacaConfigFromEnv, PAPER_BASE, DATA_BASE, type AlpacaOrder } from '../server/broker/alpaca';
+import { alpacaConfigFromEnv, PAPER_BASE, DATA_BASE, fmtTo, type AlpacaOrder } from '../server/broker/alpaca';
 import { AlpacaMirror, alpacaSymbolFor, mirrorComparison, recentBrokerOrders, floorTo, ceilTo } from '../server/broker/mirror';
 
 const KEY = 'PKTESTKEYID0001';
@@ -22,6 +22,7 @@ class FakeAlpaca {
   orders = new Map<string, AlpacaOrder>();
   quotes = new Map<string, { bp: number; ap: number }>();
   calls: { method: string; url: string; headers: Record<string, string> }[] = [];
+  rejectSymbols = new Set<string>(); // POST /v2/orders for these returns Alpaca's real 403 business rejection
   private n = 0;
 
   addAsset(symbol: string, minQty = '0.001', qtyInc = '0.001', pxInc = '0.01') {
@@ -71,6 +72,10 @@ class FakeAlpaca {
     if (path === '/v2/orders' && method === 'GET') return json([...this.orders.values()].filter((o) => ['new', 'accepted', 'partially_filled'].includes(o.status)));
     if (path === '/v2/orders' && method === 'POST') {
       const b = JSON.parse(String(init.body));
+      // Real Alpaca: decimal strings only, and crypto orders under $10 are refused with 403
+      if (!/^\d+(\.\d+)?$/.test(b.qty) || (b.limit_price !== undefined && !/^\d+(\.\d+)?$/.test(b.limit_price))) return json({ message: 'invalid qty or limit_price' }, 422);
+      const cost = Number(b.qty) * Number(b.limit_price ?? this.quotes.get(b.symbol)?.ap ?? 0);
+      if (cost < 10 || this.rejectSymbols.has(b.symbol)) return json({ code: 40310000, message: 'cost basis must be >= minimal amount of order 10' }, 403);
       return json(this.order({ symbol: b.symbol, side: b.side, type: b.type, qty: b.qty, limit_price: b.limit_price ?? null, client_order_id: b.client_order_id }));
     }
     if (path === '/v2/orders:by_client_order_id') { const o = this.byClient(u.searchParams.get('client_order_id')!); return o ? json(o) : json({ message: 'not found' }, 404); }
@@ -137,7 +142,17 @@ describe('alpaca: safety rails', () => {
     expect(fake.calls.filter((c) => c.method !== 'GET')).toEqual([]);
   });
 
+  test('a configured mirror reports connecting, not off, before AXON finishes starting', () => {
+    const m = AlpacaMirror.fromEnv(env, new FakeAlpaca().fetch, { autoPoll: false });
+    expect(m.state).toBe('connecting');
+    expect(AlpacaMirror.fromEnv({}, undefined, { autoPoll: false }).state).toBe('no_keys');
+  });
+
   test('rounding helpers floor quantities and buy prices, and ceil sell prices, to the increment', () => {
+    expect(floorTo(23786.6, 1e-9)).toBe(23786.6);        // Alpaca's real 1e-9 step: no float drift to 23786.599999999
+    expect(ceilTo(106.0000000021, 1e-9)).toBe(106.000000002);
+    expect(fmtTo(5e-7, 1e-9)).toBe('0.0000005');          // never "5e-7"
+    expect(fmtTo(23786.6, 1e-9)).toBe('23786.6');
     expect(floorTo(0.123456789, 0.001)).toBe(0.123);
     expect(floorTo(99.999, 0.01)).toBe(99.99);
     expect(ceilTo(106.001, 0.01)).toBe(106.01);
@@ -258,6 +273,32 @@ describe('alpaca: following AXON', () => {
     expect(fake.orders.get(users.id)!.status).toBe('new');
     expect(fake.positions.has('MREUSD')).toBe(false);
     expect(fake.positions.get('MRFUSD')).toBe(7);
+    m.stop();
+  });
+
+  test("Alpaca's 403 on one order is a rejection, not bad keys: the mirror keeps running; orders under $10 are skipped", async () => {
+    const fake = new FakeAlpaca();
+    fake.addAsset('MRG/USD'); fake.addAsset('MRH/USD');
+    fake.quotes.set('MRG/USD', { bp: 99.9, ap: 100.1 });
+    fake.quotes.set('MRH/USD', { bp: 0.0001, ap: 0.0002 }); // an absurd Alpaca bid makes the order worth under $10
+    fake.rejectSymbols.add('MRG/USD');
+    const m = await startMirror(fake);
+    setBook('coinbase:MRG-USD', 99.99, 100.01);
+    const g = await paper.submitEntry(req('coinbase:MRG-USD', 99.99));
+    setBook('coinbase:MRH-USD', 99.99, 100.01);
+    const h = await paper.submitEntry(req('coinbase:MRH-USD', 99.99));
+    await m.idle();
+    expect(m.state).toBe('ready');
+    const rg = getDb().query('SELECT * FROM broker_orders WHERE axon_order_id=?').get(g.orderId) as any;
+    expect(rg.status).toBe('rejected');
+    expect(rg.error).toContain('minimal amount');
+    expect((getDb().query("SELECT state FROM broker_symbols WHERE symbol='MRG/USD'").get() as any).state).toBe('flat');
+    const rh = getDb().query('SELECT * FROM broker_orders WHERE axon_order_id=?').get(h.orderId) as any;
+    expect(rh.status).toBe('skipped');
+    expect(rh.error).toContain('$10 minimum');
+    for (const id of [g.orderId, h.orderId]) paper.working.get(id)!.expiresAt = 0;
+    paper.monitor();
+    await m.idle();
     m.stop();
   });
 

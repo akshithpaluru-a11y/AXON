@@ -127,12 +127,17 @@ Safety rails:
 What it does:
 - **Entry.** Same quantity, rounded down to Alpaca's increment. A limit entry rests at the lower of AXON's limit and
   Alpaca's best bid, so it is passive on Alpaca too. It is cancelled when AXON's entry is cancelled or expires, or
-  after the same TTL. A market entry is sent as a market order. It skips when the coin is not tradable on Alpaca,
-  is below the minimum size, or buying power is short.
+  after the same TTL. A market entry is sent as a market order. It skips when the coin is not tradable on Alpaca
+  (XLM, ATOM and NEAR are not), is below the minimum size, is worth less than **$10** (Alpaca refuses smaller
+  crypto orders), or buying power is short.
 - **Take-profit.** While AXON has a resting take-profit, Alpaca rests a limit sell at the same target for what the
   Alpaca position holds. Alpaca takes crypto fees in the coin received, so that is slightly less than was bought.
+  No take-profit is placed when that is worth under $10; AXON's exit then closes it at market.
 - **Exit.** When AXON's position closes for any reason (stop, time stop, take-profit, flatten), or AXON holds nothing
-  in that coin, the mirror cancels its open orders there and sells what it bought at market.
+  in that coin, the mirror cancels its open orders there and sells what it bought at market. A leftover worth
+  under $10 cannot be sold on Alpaca; it is left as recorded dust and the coin is marked flat.
+- **Refusals.** Alpaca answers a refused order (minimum value, buying power) with HTTP 403. That marks the one order
+  rejected and the mirror carries on. Only a 401, or a 403 on a read, means bad keys and stops the mirror.
 
 Alpaca's paper fills are themselves simulated (by Alpaca), so the comparison on EXEC is between two paper fill
 models, not real executions. Gross P&L there is price-only, before fees, for both.

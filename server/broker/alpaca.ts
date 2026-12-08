@@ -9,8 +9,20 @@ export const PAPER_BASE = 'https://paper-api.alpaca.markets';
 export const DATA_BASE = 'https://data.alpaca.markets';
 
 export class AlpacaError extends Error {
-  constructor(public status: number, msg: string) { super(msg); }
+  constructor(public status: number, msg: string, public method = 'GET') { super(msg); }
 }
+
+/** Alpaca refuses crypto orders worth less than this ("cost basis must be >= minimal amount of order 10"). */
+export const MIN_NOTIONAL_USD = 10;
+
+// Alpaca crypto quantities and prices step in increments (currently 0.000000001). Float division makes
+// floor(23786.6 / 1e-9) land one step low, so snap to the nearest step first when within float noise.
+const steps = (x: number, inc: number) => { const r = x / inc, n = Math.round(r); return Math.abs(r - n) <= Math.max(1e-6, Math.abs(n) * 1e-12) ? n : r; };
+export const decimalsOf = (inc: number) => (inc > 0 ? Math.min(9, Math.max(0, Math.ceil(-Math.log10(inc) - 1e-9))) : 9);
+export const floorTo = (x: number, inc: number) => (inc > 0 ? +(Math.floor(steps(x, inc)) * inc).toFixed(decimalsOf(inc)) : x);
+export const ceilTo = (x: number, inc: number) => (inc > 0 ? +(Math.ceil(steps(x, inc)) * inc).toFixed(decimalsOf(inc)) : x);
+/** Plain decimal string for the API (never exponent notation like "5e-7"), trailing zeros removed. */
+export const fmtTo = (x: number, inc: number) => x.toFixed(decimalsOf(inc)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 
 export interface AlpacaAccount {
   id: string; account_number: string; status: string; crypto_status?: string; currency: string;
@@ -62,7 +74,7 @@ export class AlpacaClient {
     if (!res.ok && !(init.okStatuses ?? []).includes(res.status)) {
       let msg = text.slice(0, 200);
       try { msg = JSON.parse(text).message ?? msg; } catch {}
-      throw new AlpacaError(res.status, `Alpaca ${init.method ?? 'GET'} ${path.split('?')[0]} → ${res.status}: ${msg}`);
+      throw new AlpacaError(res.status, `Alpaca ${init.method ?? 'GET'} ${path.split('?')[0]} → ${res.status}: ${msg}`, init.method ?? 'GET');
     }
     return (text ? JSON.parse(text) : null) as T;
   }
