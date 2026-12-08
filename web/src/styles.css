@@ -578,3 +578,5 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .cmd-px em { font-style: normal; margin-left: 6px; }
 .cmd-row { grid-template-columns: 84px minmax(0, 1fr) auto; }
 .cmd-code { justify-self: start; }
+.ph .ttl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
+.ph .sp { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
