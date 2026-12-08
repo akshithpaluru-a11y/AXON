@@ -93,7 +93,7 @@ get('/broker/alpaca', (_r, _p, url) => ({ asOf: now(), ...alpacaMirror.status(),
 // ---------- paper ----------
 get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash,
   orderStyle: PAPER_CONFIG.orderStyle, makerFee: PAPER_CONFIG.makerFee, takerFee: PAPER_CONFIG.takerFee,
-  working: [...paper.working.values()].map(({ req: _r, ...w }) => w), positions: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument) })) }));
+  working: [...paper.working.values()].map(({ req: _r, ...w }) => w), positions: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument, p.side) })) }));
 get('/paper/orders', (_r, _p, url) => ({ items: (getDb().query('SELECT * FROM orders ORDER BY ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, evidence: pj(r.evidence) })) }));
 get('/paper/orders/:id', (_r, p) => {
   const db = getDb();
@@ -103,7 +103,7 @@ get('/paper/orders/:id', (_r, p) => {
   return { order: { ...o, evidence: pj(o.evidence) }, events: db.query('SELECT * FROM order_events WHERE order_id=? ORDER BY id').all(p.id), fills: db.query('SELECT * FROM fills WHERE order_id=?').all(p.id), risk: rd ? { ...rd, checks: pj(rd.checks) } : null };
 });
 get('/paper/fills', (_r, _p, url) => ({ items: getDb().query('SELECT f.*, o.instrument, o.side, o.intent FROM fills f JOIN orders o ON o.id=f.order_id ORDER BY f.ts DESC LIMIT ?').all(qn(url, 'limit', 200, 1, 2000)) }));
-get('/paper/positions', (_r, _p, url) => ({ open: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument) })), closed: (getDb().query(`SELECT * FROM positions WHERE status='closed' ORDER BY closed_at DESC LIMIT ?`).all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, meta: pj(r.meta) })) }));
+get('/paper/positions', (_r, _p, url) => ({ open: [...paper.positions.values()].map((p) => ({ ...p, mark: paper.markPrice(p.instrument, p.side) })), closed: (getDb().query(`SELECT * FROM positions WHERE status='closed' ORDER BY closed_at DESC LIMIT ?`).all(qn(url, 'limit', 200, 1, 2000)) as any[]).map((r) => ({ ...r, meta: pj(r.meta) })) }));
 get('/paper/equity', (_r, _p, url) => ({ items: getDb().query('SELECT * FROM equity_snapshots WHERE mode=? AND ts>? ORDER BY ts').all('paper', now() - qn(url, 'hours', 48, 1, 24 * 90) * 3600_000) }));
 get('/paper/performance', () => {
   const db = getDb();

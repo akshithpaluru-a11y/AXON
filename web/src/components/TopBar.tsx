@@ -73,6 +73,12 @@ export function TopBar() {
 function BotPulse() {
   const tick = useStore((x) => x.ordersTick);
   const { data: a } = usePoll<any>('/bot/activity?limit=1', 15_000, [tick]);
+  // open paper position, marked live off the ticker (bid for a long, ask for a short)
+  const { data: pos } = usePoll<any>('/paper/positions?limit=1', 15_000, [tick]);
+  const op = pos?.open?.[0];
+  const tk = useStore((x) => (op ? x.tickers[op.instrument] : null));
+  const mark = op ? (op.side === 'short' ? tk?.ask : tk?.bid) ?? op.mark : null;
+  const ur = op && mark && op.entry_price ? (op.side === 'short' ? (op.entry_price - mark) / op.entry_price : mark / op.entry_price - 1) : null;
   const [snd, setSnd] = useState(soundOn());
   const fresh = !!a?.lastEval && Date.now() - a.lastEval < 10 * 60_000;
   const live = a?.strategiesLive?.length ?? 0;
@@ -80,10 +86,11 @@ function BotPulse() {
   return (
     <div className="tb-item bot-pulse" onClick={() => goto('TRADES')}
       title={a ? `Bot: ${live} live strateg${live === 1 ? 'y' : 'ies'} · ${a.barsEvaluated} closed bars checked since start${a.lastEval ? ` · last check ${ago(a.lastEval)} ago (${a.lastEvalAsset})` : ''} · click for Bot Trades Visual` : 'bot status'}>
-      <MiniFace mood={fresh ? 'up' : 'flat'} size={18} />
+      <MiniFace mood={ur != null ? (ur > 0 ? 'up' : ur < 0 ? 'down' : 'flat') : fresh ? 'up' : 'flat'} size={18} />
       <span className="k">BOT</span>
       <span className={`dot ${fresh ? 'live' : 'stale'}`} />
       <span className={fresh ? 'up' : 'dim'}>{a ? (fresh ? `${live} live · ${ago(a.lastEval)}` : live ? `${live} live · waiting for a bar` : 'no live strategies') : '…'}</span>
+      {op && <span className={`bot-pos ${cls(ur)}`} title={`open ${op.side} ${op.asset}: entry ${op.entry_price}, stop ${op.stop}, target ${op.take_profit} (before fees)`}>{op.side === 'short' ? 'SHORT' : 'LONG'} {op.asset} {ur != null ? pct(ur) : ''}{(pos?.open?.length ?? 0) > 1 ? ` +${pos.open.length - 1}` : ''}</span>}
       <span className="bot-snd" onClick={toggle} title={snd ? 'trade sounds on (click to mute)' : 'trade sounds off (click to turn on)'}><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3H2.5z" fill="currentColor" fillOpacity=".25" />{snd ? <><path d="M11 5.5a3.5 3.5 0 0 1 0 5" /><path d="M12.8 3.8a6 6 0 0 1 0 8.4" /></> : <path d="M11 6l4 4M15 6l-4 4" />}</svg></span>
     </div>
   );

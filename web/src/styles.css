@@ -617,3 +617,4 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .pal-kind { font: 600 9px var(--mono); letter-spacing: .12em; color: var(--tx4); text-transform: uppercase; }
 .pal-empty { padding: 18px; text-align: center; color: var(--tx3); font: 400 12px var(--sans); }
 .pal-foot { display: flex; justify-content: space-between; padding: 7px 14px; border-top: 1px solid var(--line); font: 600 9px var(--mono); letter-spacing: .12em; color: var(--tx3); text-transform: uppercase; }
+.bot-pos { font-weight: 700; padding: 0 6px; border-left: 1px solid var(--line2); margin-left: 2px; }
