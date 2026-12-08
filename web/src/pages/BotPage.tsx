@@ -109,11 +109,12 @@ export function BotPage() {
           </label>
         </div></div>
         <table className="t">
-          <thead><tr><th>Strategy</th><th>Status</th><th className="r">Trades</th><th className="r">Win</th><th className="r">P&amp;L</th><th className="r">Avg trade</th><th className="r">PF</th><th>Last review</th><th>Watch</th><th></th></tr></thead>
+          <thead><tr><th>Strategy</th><th>Status</th><th title="adaptive-v1: shrinks 25% after a loss, grows back after a win; never above normal">Bet size</th><th className="r">Trades</th><th className="r">Win</th><th className="r">P&amp;L</th><th className="r">Avg trade</th><th className="r">PF</th><th>Last review</th><th>Watch</th><th></th></tr></thead>
           <tbody>{d.strategies.map((st: any) => (
             <tr key={st.id}>
               <td><b className="amb">{st.id}</b><span className="dim2">@{st.version}</span></td>
               <td>{st.stage === 'retired' ? <Badge s="rejected">retired</Badge> : st.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s="pending">{st.stage}</Badge>}</td>
+              <td style={{ minWidth: 90 }} title="share of the normal risk-policy size this strategy bets next trade"><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><div className="pbar" style={{ width: 46, marginTop: 0 }}><i style={{ width: `${Math.round((st.size ?? 1) * 100)}%`, background: (st.size ?? 1) < 0.5 ? 'linear-gradient(90deg,#c0392b,#ff3d55)' : undefined }} /></div><b style={{ color: '#fff' }}>{Math.round((st.size ?? 1) * 100)}%</b></div></td>
               <td className="r">{st.trades}</td><td className="r">{ok(st.winRate) ? pct(st.winRate, 0, false) : '—'}</td>
               <td className={`r ${cls(st.pnl)}`} style={{ fontWeight: 700 }}>{usd(st.pnl)}</td>
               <td className="r"><span className="hc" style={heat(st.avgRet, 0.01)}>{pct(st.avgRet)}</span></td>
@@ -127,7 +128,7 @@ export function BotPage() {
             </tr>))}</tbody>
         </table>
         <div className="note" style={{ padding: '4px 8px' }}>
-          After every closed trade the strategy is re-checked. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.rules.maxLossPct, 0, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.
+          After every closed trade the strategy adapts. <b className="amb">Bet size</b> moves every trade: 25% smaller after a loss, 25% bigger after a win, never above the normal size or below 25%. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.rules.maxLossPct, 0, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.
           Otherwise it runs a fresh walk-forward on that coin; <b className="blue">Improve</b> only if new parameters clear the bar out of sample ({d.review.rules.oosMinTrades}+ trades, positive expectancy, PF over {d.review.rules.oosMinPf}). One trade alone never changes a strategy: that would be fitting to noise.
         </div>
       </div>

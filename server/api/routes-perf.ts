@@ -1,11 +1,15 @@
 // Bot performance + per-trade review API (BOT page). Read-only over the paper ledger, plus the review controls.
-import { get, post, body, ApiError } from './http';
+import { get, post, body, qn, ApiError } from './http';
 import { getDb, pj } from '../core/db';
 import { now } from '../core/util';
 import { tradeStats, maxDrawdown } from '../../shared/stats';
 import { paper, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, listProposals, setStrategyStage } from '../trading/research';
 import { reviews, autoApply, setAutoApply, scoreRecord, REVIEW_RULES, REVIEW_VERSION } from '../trading/review';
+import { sizeMultiplier, ADAPTIVE_RULES, ADAPTIVE_VERSION } from '../trading/adaptive';
+import { STRATEGIES } from '../trading/strategies';
+import { SCORE_THRESHOLD } from '../agents/trading-agents';
+import { ASSETS } from '../core/registry';
 
 const ACTOR = 'operator';
 
@@ -40,7 +44,7 @@ get('/bot/summary', () => {
     const last = ts.map((t) => t.review).find((r) => r);
     return { id: s.id, version: s.version, stage: s.stage, params: s.params, trades: sst.trades, winRate: sst.winRate, pnl: ts.reduce((a, t) => a + t.pnl, 0),
       expectancy: sst.expectancy, profitFactor: sst.profitFactor, avgRet: ts.length ? ts.reduce((a, t) => a + (t.ret ?? 0), 0) / ts.length : null,
-      versionRecord: sc.stats, atRisk: sc.reasons, lastReview: last ?? null, pendingProposals: props.filter((p) => p.strategy_id === s.id && p.status === 'pending') };
+      versionRecord: sc.stats, atRisk: sc.reasons, lastReview: last ?? null, size: sizeMultiplier(s.id), pendingProposals: props.filter((p) => p.strategy_id === s.id && p.status === 'pending') };
   });
   const fills = db.query(`SELECT f.ts, f.price, f.qty, f.fee, f.liquidity, o.instrument, o.side, o.intent, o.type, o.strategy, o.position_id
     FROM fills f JOIN orders o ON o.id=f.order_id ORDER BY f.ts DESC LIMIT 200`).all();
@@ -52,6 +56,7 @@ get('/bot/summary', () => {
     equityCurve: eqRows.filter((_, i) => i % Math.max(1, Math.floor(eqRows.length / 600)) === 0),
     trades, open, fills, strategies,
     review: { version: REVIEW_VERSION, rules: REVIEW_RULES, autoApply: autoApply() },
+    adaptive: { version: ADAPTIVE_VERSION, rules: ADAPTIVE_RULES },
   };
 });
 
@@ -60,5 +65,49 @@ post('/bot/strategy/:id/:action', (_r, p) => {
   if (p.action !== 'retire' && p.action !== 'reactivate') throw new ApiError(400, 'action must be retire or reactivate');
   setStrategyStage(p.id, p.action === 'retire' ? 'retired' : 'paper', ACTOR);
   return { ok: true };
+});
+
+// Activity feed for the BOTS page and the desk character: every line is a real recorded event (a scored signal, a
+// risk decision, a fill, a review). Nothing is generated or embellished; the wording is a fixed template.
+const NAME = new Map(STRATEGIES.map((x) => [x.id, x.name.toLowerCase()]));
+const sname = (s: string) => NAME.get(String(s).split('@')[0]) ?? String(s).split('@')[0];
+const asset = (inst: string) => String(inst).split(':')[1]?.replace('-USD', '') ?? inst;
+const humanReject = (r: string) => {
+  const m = /^regime_mismatch: (\S+) not in \[(.*)\]$/.exec(r);
+  if (m) return `wants ${m[2].split(', ').map((x) => x.replace(/_/g, ' ')).join(' or ')}, market is ${m[1].replace(/_/g, ' ')}`;
+  return r.replace(/_/g, ' ');
+};
+export interface ActivityEvent { ts: number; kind: 'scan' | 'risk' | 'order' | 'buy' | 'sell' | 'review'; tone: 'dim' | 'warn' | 'info' | 'up' | 'dn'; asset: string | null; text: string }
+get('/bot/activity', (_r, _p, url) => {
+  const db = getDb();
+  const n = qn(url, 'limit', 60, 1, 300);
+  const ev: ActivityEvent[] = [];
+  const cands = db.query(`SELECT c.ts, c.instrument, c.strategy, c.score, c.status, c.reasons, o.reject_reason FROM candidates c LEFT JOIN orders o ON o.id=c.order_id ORDER BY c.ts DESC LIMIT ?`).all(n) as any[];
+  for (const c of cands) {
+    const a = asset(c.instrument), st = sname(c.strategy), r = pj<any>(c.reasons, {});
+    if (c.status === 'rejected') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: pass, ${r?.reject ? humanReject(r.reject) : `score ${c.score} < ${SCORE_THRESHOLD}`}` });
+    else if (c.status === 'risk_rejected') ev.push({ ts: c.ts, kind: 'risk', tone: 'warn', asset: a, text: `${a} ${st} scored ${c.score}, risk gate said no: ${String(c.reject_reason ?? 'see RISK').split(';')[0].replace(/_/g, ' ')}` });
+    else if (c.status === 'ordered') ev.push({ ts: c.ts, kind: 'order', tone: 'info', asset: a, text: `${a} ${st} scored ${c.score}, passed every risk check: placing a buy` });
+    else if (c.status === 'expired') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: signal expired before it could be placed` });
+  }
+  const fills = db.query(`SELECT f.ts, f.price, f.qty, o.instrument, o.side, o.intent, o.position_id, p.realized_pnl, p.entry_price, p.status AS pstatus, p.exit_reason
+    FROM fills f JOIN orders o ON o.id=f.order_id LEFT JOIN positions p ON p.id=o.position_id ORDER BY f.ts DESC LIMIT ?`).all(n) as any[];
+  for (const f of fills) {
+    const a = asset(f.instrument);
+    if (f.side === 'buy') ev.push({ ts: f.ts, kind: 'buy', tone: 'up', asset: a, text: `BUY ${+Number(f.qty).toPrecision(5)} ${a} @ ${+Number(f.price).toPrecision(6)}` });
+    else {
+      const r = f.entry_price ? f.price / f.entry_price - 1 : null;
+      ev.push({ ts: f.ts, kind: 'sell', tone: (f.realized_pnl ?? r ?? 0) >= 0 ? 'up' : 'dn', asset: a,
+        text: `SELL ${a} @ ${+Number(f.price).toPrecision(6)}${r != null ? ` (${r >= 0 ? '+' : ''}${(r * 100).toFixed(2)}% before fees)` : ''}${f.exit_reason ? `, ${String(f.exit_reason).replace(/_/g, ' ')}` : ''}` });
+    }
+  }
+  for (const r of reviews(n)) {
+    const tone = r.verdict === 'retire' ? 'dn' : r.verdict === 'improve' ? 'info' : 'dim';
+    ev.push({ ts: r.ts, kind: 'review', tone, asset: r.asset, text: `Review ${sname(r.strategy)}: ${r.verdict.toUpperCase()}. ${r.reasons.filter((x) => !x.startsWith('reviewed after the fact')).join('; ')}` });
+  }
+  ev.sort((x, y) => y.ts - x.ts);
+  const lastScan = cands[0]?.ts ?? null;
+  const live = listStrategies().filter((s) => s.stage === 'paper').map((s) => s.id);
+  return { asOf: now(), watching: ASSETS.length, strategiesLive: live, lastScan, events: ev.slice(0, n) };
 });
 void pj;

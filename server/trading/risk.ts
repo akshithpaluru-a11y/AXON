@@ -67,6 +67,7 @@ export interface RiskState {
   correlations: Record<string, number>;   // corr of new asset with each held asset
   feeRate: number;                // taker
   makerFeeRate?: number;          // resting (limit) fills; defaults to the taker rate if absent
+  sizeMult?: number;              // adaptive bet size for this strategy; clamped to (0, 1], so it can only shrink risk
 }
 
 export interface Check { name: string; pass: boolean; detail: string; value?: number; limit?: number }
@@ -104,9 +105,11 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     const stopDist = intent.stop !== undefined ? intent.refPrice - intent.stop : NaN;
     add('stop_defined', Number.isFinite(stopDist) && stopDist > 0, `stop distance ${Number.isFinite(stopDist) ? `${+stopDist.toPrecision(6)} (${((stopDist / intent.refPrice) * 100).toFixed(2)}%)` : 'undefined'}`);
     if (Number.isFinite(stopDist) && stopDist > 0 && s.equity > 0) {
+      const m = Math.min(1, Math.max(0.01, s.sizeMult ?? 1));
+      if (s.sizeMult !== undefined) add('adaptive_size', true, `bet size ${(m * 100).toFixed(0)}% of normal (can only shrink risk)`, m, 1);
       const byRisk = (s.equity * p.riskPerTradePct) / stopDist;
       const byNotional = (s.equity * p.maxPositionPct * p.leverage) / intent.refPrice;
-      qty = Math.min(byRisk, byNotional);
+      qty = Math.min(byRisk, byNotional) * m; // the adaptive multiplier scales the final size (m ≤ 1)
       notional = qty * intent.refPrice;
     }
     const assetExp = s.positions.filter((x) => x.asset === intent.asset).reduce((a, x) => a + x.notional, 0);

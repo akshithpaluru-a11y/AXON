@@ -80,6 +80,8 @@ export function GuidePage() {
         </Section>
 
         <Section n="2" title="Keep, improve or retire">
+          <div style={{ paddingBottom: 6, borderBottom: '1px solid #111' }}><b className="amb">Every trade, the bet size adapts:</b> 25% smaller after a loss, 25% bigger after a win.
+            It never goes above the normal risk limit or below 25% of it, so adapting can only make the bot more careful.</div>
           <div className="guide-verdicts">
             <div><span className="b idle">KEEP</span> Too few trades to judge, or research found nothing better. Keeps trading unchanged.</div>
             <div><span className="b running">IMPROVE</span> A fresh walk-forward test on that coin found better parameters that held up on data they were not fitted to

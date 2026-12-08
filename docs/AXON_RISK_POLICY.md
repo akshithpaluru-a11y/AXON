@@ -53,6 +53,9 @@ failure. RISK shows recent decisions and rejection counts by check; ALPHA shows 
 | `cost_vs_target` | entries | Costs consume too much of the expected move (limit entry: maker fee in, taker fee out) |
 
 Sizing: `qty = min(equity × riskPerTradePct / (ref − stop), equity × maxPositionPct × leverage / ref)`.
+That size is then multiplied by the strategy's adaptive bet size (`server/trading/adaptive.ts`, adaptive-v1), which
+moves after every closed trade (×0.75 after a loss, ×1.25 after a win) and is clamped to [0.25, 1]. Because it never
+exceeds 1 it can only shrink a position below what the policy allows; the `adaptive_size` check records the value used.
 
 ## Kill switch and flatten
 

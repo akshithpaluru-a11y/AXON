@@ -14,6 +14,7 @@ import { historyForResearch } from '../market/candles';
 import { paperBus, PAPER_CONFIG } from './paper';
 import { strategyById } from './strategies';
 import { listStrategies, setStrategyStage, runResearch, saveBacktest, createProposal, decideProposal } from './research';
+import { adaptAfterTrade, seedSizesFromHistory } from './adaptive';
 
 export const REVIEW_VERSION = 'review-v1';
 export const REVIEW_RULES = {
@@ -30,6 +31,7 @@ export interface Review {
   positionId: string; strategy: string; version: string; asset: string; ts: number; verdict: Verdict; reasons: string[];
   stats: { trades: number; winRate: number; expectancy: number; profitFactor: number; consecLosses: number; allTimePnl: number };
   research?: { backtestId?: string; oosTrades?: number; oosExpectancy?: number; oosPf?: number; proposal?: string | null; applied?: boolean; error?: string };
+  size?: { before: number; after: number };
   backfill?: boolean;
 }
 
@@ -86,6 +88,8 @@ export async function reviewTrade(positionId: string, opts: { research?: boolean
   const row = listStrategies().find((s) => s.id === sid);
   const sc = scoreRecord(sid, version, p.closed_at);
   const rv: Review = { positionId, strategy: sid, version, asset: p.asset, ts: now(), verdict: 'keep', reasons: [], stats: sc.stats, backfill: opts.backfill };
+  // adaptive-v1: the bet size moves on every live trade (backfilled history was replayed by seedSizesFromHistory)
+  if (!opts.backfill) rv.size = adaptAfterTrade(sid, p.realized_pnl);
   if (sc.retire) {
     rv.verdict = 'retire'; rv.reasons = sc.reasons;
     if (row && row.stage !== 'retired' && !opts.backfill) {
@@ -124,6 +128,7 @@ export async function reviewTrade(positionId: string, opts: { research?: boolean
     rv.reasons = [sc.stats.trades < REVIEW_RULES.minTrades ? `only ${sc.stats.trades} trade(s) on v${version}; too few to judge` : 'record is not bad enough to retire'];
     if (opts.backfill) rv.reasons.push('reviewed after the fact (trade closed before reviews existed); no research run');
   }
+  if (rv.size) rv.reasons.push(`bet size ${Math.round(rv.size.before * 100)}% → ${Math.round(rv.size.after * 100)}% of normal after a ${p.realized_pnl < 0 ? 'loss' : 'win'}`);
   audit(REVIEW_VERSION, 'trade_review', rv);
   log('info', 'review', `${sid} after ${positionId}: ${rv.verdict} — ${rv.reasons.join('; ')}`);
   return rv;
@@ -140,6 +145,7 @@ let started = false;
 export function startReviews() {
   if (started) return;
   started = true;
+  seedSizesFromHistory();
   paperBus.on('position', (p: any) => { if (p?.status === 'closed') { queue.push(p.id); void drain(); } });
   // trades that closed before this existed get a stats-only verdict, so the journal has no blanks
   const old = getDb().query(`SELECT id FROM positions WHERE status='closed' AND mode='paper' ORDER BY closed_at`).all() as { id: string }[];
