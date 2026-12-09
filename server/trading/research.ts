@@ -13,8 +13,16 @@ export const researchStats = { runs: 0, failures: 0, lastMs: 0, maxConcurrent: 2
 
 /** Background research may use at most this share of wall time: a job that took d ms is followed by d·(1/duty − 1) ms
  *  without background research. User-requested runs and trade reviews still run (and count). On a slow or throttled
- *  machine jobs take longer, so research slows itself down instead of starving the live bot of CPU. */
-export const RESEARCH_DUTY = 0.05;
+ *  machine jobs take longer, so research slows itself down instead of starving the live bot of CPU. 20% of one core on
+ *  the always-on Mac (the sandbox is its own thread); set AXON_RESEARCH_DUTY lower on a small shared-CPU host. */
+export const RESEARCH_DUTY = Math.min(0.24, Math.max(0.01, Number(process.env.AXON_RESEARCH_DUTY ?? 0.2) || 0.2));
+
+/** Research parameter changes are at most this frequent per strategy. With a full sweep every hour or so, the coins of
+ *  one strategy would otherwise take turns overwriting each other's best parameters several times a day. */
+export const PARAM_COOLDOWN_MS = 12 * 3_600_000;
+export function paramCooldownActive(strategyId: string, t = now()): boolean {
+  return !!getDb().query("SELECT 1 FROM proposals WHERE strategy_id=? AND kind='params_update' AND ts > ? LIMIT 1").get(strategyId, t - PARAM_COOLDOWN_MS);
+}
 // Kept in settings too, so the budget survives restarts (deploys, crashes, or a host that stops the machine).
 let restUntil = 0;
 export function researchRestUntil(): number {

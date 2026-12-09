@@ -13,7 +13,7 @@ import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
-import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, RESEARCH_DUTY } from '../trading/research';
+import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, paramCooldownActive, type StrategyRow } from '../trading/research';
 import { openShadow, markShadow, advanceShadows, promotionStatus, pooledResearch, backfillFuturesScores } from '../trading/shadow';
 import { recentNews } from './news';
 import { remember } from './memory';
@@ -108,11 +108,53 @@ export const A07 = register({
 let researchCursor = 0;
 /** History per timeframe: enough bars (>= 1500) for four walk-forward folds on each. */
 const RESEARCH_DAYS: Record<string, number> = { '5m': 14, '15m': 30, '1h': 120 };
-/** Research engine v2: every coin the quant agent trades, strategy by strategy (one strategy across all coins, then the
- *  next), so each strategy's pooled cross-coin result fills in quickly. Every cycle also checks whether a research or
- *  retired strategy has earned promotion (shadow + walk-forward evidence, see PROMOTION_RULES). With auto-apply on,
- *  improvements that clear the evidence bar are applied immediately; otherwise they wait on BOT for approval.
- *  Walk-forwards run under a CPU budget (RESEARCH_DUTY), so a slow machine researches less often, not the bot less. */
+/** Each cycle walk-forwards as many strategy x coin pairs as fit in this much wall time, waiting out the CPU budget's
+ *  rest (RESEARCH_DUTY) after every job, about 270 a cycle: every strategy on every coin is re-tested each hour, where
+ *  one pair per cycle took a day and a half. Kept well under the agent's timeout, since one pair can still take a while
+ *  when it has to fetch history. */
+export const RESEARCH_BATCH_MS = 120_000;
+/** Each strategy x coin pair is re-tested at most this often: an hour adds 12 bars to the 4,032 of a 5m walk-forward, so
+ *  testing more often learns next to nothing and only grows the database. A full sweep takes about ten minutes. */
+export const RESEARCH_RETEST_MS = 60 * 60_000;
+const lastWalkForward = (strategyId: string, instrument: string) =>
+  (getDb().query("SELECT MAX(ts) AS t FROM backtests WHERE strategy_id=? AND kind='walkforward' AND instrument=?").get(strategyId, instrument) as { t: number | null }).t ?? 0;
+/** The walk-forward history (backtests) keeps every run; the agents' memory gets one note per strategy and coin this often. */
+const NOTE_EVERY_MS = 12 * 3_600_000;
+const lastNote = new Map<string, number>();
+let researchBusy = false;
+
+/** Walk-forward one strategy on one coin; save it, propose (and with auto-apply, apply) better parameters when the
+ *  evidence bar is met and the strategy is out of its parameter cooldown. null when the coin has too little history. */
+async function researchPair(s: StrategyRow, a: string, auto: boolean) {
+  const def = strategyById.get(s.id)!;
+  const inst = primaryId(a);
+  const days = RESEARCH_DAYS[def.tf] ?? 14;
+  const hist = await historyForResearch(inst, def.tf, days);
+  if (hist.length < 1500) return null;
+  const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: s.id, folds: 4 });
+  const btId = saveBacktest(s.id, 'walk-forward grid', inst, def.tf, hist, 'walkforward', wf);
+  const oos = wf.oos;
+  let proposal: string | null = null, applied = false;
+  const lastParams = wf.folds.at(-1)?.params;
+  const changed = lastParams && JSON.stringify(lastParams) !== JSON.stringify(s.params);
+  if (changed && s.stage !== 'retired' && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05 && !paramCooldownActive(s.id)) {
+    proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Past performance does not guarantee future results.' });
+    if (proposal && auto) { decideProposal(proposal, true, 'A08-research (auto-apply on)', 'walk-forward evidence bar met'); applied = true; }
+  }
+  const key = `${s.id}|${a}`;
+  if (now() - (lastNote.get(key) ?? 0) >= NOTE_EVERY_MS) {
+    lastNote.set(key, now());
+    remember({ kind: 'computed', source: 'walk-forward', asset: a, agent: 'A08-research', content: `${s.id} on ${a} ${def.tf}/${days}d walk-forward: ${oos.trades} OOS trades, expectancy ${oos.expectancy?.toFixed(2)}, PF ${oos.profitFactor?.toFixed(2)}`, evidence: { backtestId: btId } });
+  }
+  return { line: `${s.id}/${a} OOS ${oos.trades} trades PF ${Number.isFinite(oos.profitFactor) ? Number(oos.profitFactor).toFixed(2) : '—'}`, btId, proposal, applied };
+}
+
+/** Research engine v3: every coin the quant agent trades, strategy by strategy (one strategy across all coins, then the
+ *  next), so each strategy's pooled cross-coin result fills in quickly, in batches of RESEARCH_BATCH_MS per cycle. Every
+ *  cycle also checks whether a research or retired strategy has earned promotion (shadow + walk-forward evidence, see
+ *  PROMOTION_RULES). With auto-apply on, improvements that clear the evidence bar are applied immediately (at most one
+ *  parameter change per strategy per PARAM_COOLDOWN_MS); otherwise they wait on BOT for approval. Walk-forwards run
+ *  under a CPU budget (RESEARCH_DUTY), so a slow machine researches less often, not the bot less. */
 export const A08 = register({
   id: 'A08-research', name: 'Research & Backtest', role: 'Walk-forward validation on every traded coin in a sandboxed worker; proposes parameter changes and promotions, applies them only with auto-apply on; labels outcomes',
   kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'promote_strategy', 'label_outcomes'], dataSources: ['Coinbase history: 5m 14d, 15m 30d, 1h 120d', 'shadow trades'],
@@ -130,37 +172,43 @@ export const A08 = register({
       remember({ kind: 'decision', source: 'shadow-promotion', agent: 'A08-research', content: `Promoted ${p.id} from ${p.stage} to paper: ${p.shadow.closed} shadow trades, PF ${p.shadow.profitFactor?.toFixed(2)}, avg ${((p.shadow.avgRet ?? 0) * 100).toFixed(2)}%/trade; walk-forward PF ${p.research.profitFactor?.toFixed(2)} over ${p.research.assets} coins`, evidence: p });
     }
     const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}`;
-    const rest = researchRestUntil() - now();
-    if (rest > 0) return { summary: `${head}; walk-forward resting ${Math.ceil(rest / 60_000)} min (research CPU budget ${RESEARCH_DUTY * 100}%)`, outputs: { promoted } };
+    // a batch that outlived the agent timeout is still running; never run two at once
+    if (researchBusy) return { summary: `${head}; previous walk-forward batch still running`, outputs: { promoted } };
     const assets = A03.cfg.assets;
     const strategies = all.filter((s) => strategyById.has(s.id));
     const pairs = strategies.flatMap((s) => assets.map((a) => ({ a, s })));
     if (!pairs.length) return { summary: `${head}; no strategies` };
-    // the rotation position is saved, so restarts continue the sweep instead of re-testing the first pair
-    const cursor = getSetting<number>('research_cursor', researchCursor);
-    const { a, s } = pairs[cursor % pairs.length];
-    researchCursor = cursor + 1;
-    setSetting('research_cursor', researchCursor);
-    const def = strategyById.get(s.id)!;
-    const inst = primaryId(a);
-    const days = RESEARCH_DAYS[def.tf] ?? 14;
-    const hist = await historyForResearch(inst, def.tf, days);
-    if (hist.length < 1500) return { summary: `${head}; ${a} ${s.id}: only ${hist.length} bars, skipped` };
-    const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: s.id, folds: 4 });
-    const btId = saveBacktest(s.id, 'walk-forward grid', inst, def.tf, hist, 'walkforward', wf);
-    const oos = wf.oos;
-    let proposal: string | null = null, applied = false;
-    const lastParams = wf.folds.at(-1)?.params;
-    const changed = lastParams && JSON.stringify(lastParams) !== JSON.stringify(s.params);
-    if (changed && s.stage !== 'retired' && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05) {
-      proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Past performance does not guarantee future results.' });
-      if (proposal && auto) { decideProposal(proposal, true, 'A08-research (auto-apply on)', 'walk-forward evidence bar met'); applied = true; }
-    }
-    const pooled = pooledResearch(s.id);
-    remember({ kind: 'computed', source: 'walk-forward', asset: a, agent: 'A08-research', content: `${s.id} on ${a} ${def.tf}/${days}d walk-forward: ${oos.trades} OOS trades, expectancy ${oos.expectancy?.toFixed(2)}, PF ${oos.profitFactor?.toFixed(2)}`, evidence: { backtestId: btId } });
+    researchBusy = true;
+    const t0 = now(), lines: string[] = [], backtestIds: string[] = [], proposals: string[] = [];
+    let applied = 0, skipped = 0, fresh = 0, failed: string | null = null, cursor = 0;
+    try {
+      while (lines.length + skipped + fresh < pairs.length) {
+        // the rotation position is saved, so restarts continue the sweep instead of re-testing the first pair
+        cursor = getSetting<number>('research_cursor', researchCursor);
+        const { a, s } = pairs[cursor % pairs.length];
+        if (now() - lastWalkForward(s.id, primaryId(a)) < RESEARCH_RETEST_MS) { fresh++; setSetting('research_cursor', researchCursor = cursor + 1); continue; }
+        const wait = Math.max(0, researchRestUntil() - now());
+        if (now() + wait - t0 > RESEARCH_BATCH_MS) break; // this pair goes first next cycle
+        if (wait > 0) await Bun.sleep(wait);
+        setSetting('research_cursor', researchCursor = cursor + 1);
+        let r: Awaited<ReturnType<typeof researchPair>>;
+        try { r = await researchPair(s, a, auto); } catch (e) { failed = `${s.id}/${a}: ${(e as Error).message}`; break; }
+        if (!r) { skipped++; continue; }
+        lines.push(r.line); backtestIds.push(r.btId);
+        if (r.proposal) proposals.push(r.proposal);
+        if (r.applied) applied++;
+      }
+    } finally { researchBusy = false; }
+    if (failed && !lines.length) throw new Error(`walk-forward failed: ${failed}`);
+    const last = pairs[cursor % pairs.length].s.id;
+    const pooled = pooledResearch(last);
+    if (!lines.length && !failed && fresh + skipped >= pairs.length) return { summary: `${head}; all ${pairs.length} strategy x coin pairs walk-forwarded within the last hour`, outputs: { promoted } };
     return {
-      summary: `${head}; ${s.id}/${a}: ${hist.length} bars, ${wf.combosTried} param sets, OOS ${oos.trades} trades, exp ${Number(oos.expectancy).toFixed(2)}; all coins so far: ${pooled.trades} trades over ${pooled.assets} coins, PF ${pooled.profitFactor?.toFixed(2) ?? '—'}${proposal ? `; proposal ${proposal} ${applied ? 'APPLIED (auto-apply on)' : 'pending approval'}` : ''}`,
-      outputs: { backtestId: btId, proposal, applied, promoted },
+      summary: `${head}; ${lines.length} walk-forwards in ${Math.round((now() - t0) / 1000)}s (sweep ${(cursor % pairs.length) + 1}/${pairs.length})`
+        + `${fresh ? `, ${fresh} already tested this hour` : ''}${skipped ? `, ${skipped} skipped (short history)` : ''}${failed ? `; stopped: ${failed}` : ''}`
+        + `${proposals.length ? `; ${proposals.length} param proposal(s), ${applied ? `${applied} APPLIED (auto-apply on)` : 'pending approval'}` : ''}`
+        + `${lines.length ? `; last ${lines.at(-1)}; ${last} all coins so far: ${pooled.trades} trades over ${pooled.assets} coins, PF ${pooled.profitFactor?.toFixed(2) ?? '—'}` : ''}`,
+      outputs: { backtestIds, proposals, applied, promoted },
     };
   },
 });

@@ -108,10 +108,13 @@ const MIGRATIONS: string[] = [
 export const OPEN_BROKER_ROWS = `(status IS NULL OR status NOT IN ('filled','canceled','expired','rejected','replaced','done_for_day','skipped','error'))`;
 
 /** Retention for pure logs and caches. Nothing trading, risk, research or the dashboard reads is older than this: the UI
- *  shows the latest 1000 jobs at most (about 4 hours); research reads at most 30 days of 5m/15m and 120 days of 1h. */
-export const RETENTION = { agentJobsDays: 7, candleDays: { '5m': 35, '15m': 35, '1h': 125 } as Record<string, number> };
+ *  shows the latest 1000 jobs at most (about 4 hours); research reads at most 30 days of 5m/15m and 120 days of 1h.
+ *  Walk-forward results (~5 KB each, about 400 an hour) are kept for walkForwardDays; older ones go unless they are
+ *  the latest for their strategy and coin (what promotion and the evidence cap read) or a proposal cites them. */
+export const RETENTION = { agentJobsDays: 7, walkForwardDays: 1, candleDays: { '5m': 35, '15m': 35, '1h': 125 } as Record<string, number> };
 
-/** Delete expired job records and cached research candles. Freed pages are reused, so the file stops growing. */
+/** Delete expired job records, superseded walk-forward results and cached research candles. Freed pages are reused, so
+ *  the file stops growing. */
 export function pruneHistory(t = Date.now()) {
   const d = getDb();
   const DAY = 86_400_000;
@@ -124,7 +127,12 @@ export function pruneHistory(t = Date.now()) {
     const days = RETENTION.candleDays[tf];
     if (days) candles += d.query('DELETE FROM candles_cache WHERE instrument=? AND tf=? AND t < ?').run(instrument, tf, t - days * DAY).changes;
   }
-  return { jobs, candles };
+  const backtests = d.query(`DELETE FROM backtests WHERE kind='walkforward' AND ts < ?1
+    AND id NOT IN (SELECT b.id FROM backtests b JOIN (SELECT strategy_id, instrument, MAX(ts) AS mts FROM backtests WHERE kind='walkforward' GROUP BY strategy_id, instrument) m
+      ON b.kind='walkforward' AND b.strategy_id=m.strategy_id AND b.instrument IS m.instrument AND b.ts=m.mts)
+    AND id NOT IN (SELECT json_extract(evidence, '$.backtestId') FROM proposals WHERE json_valid(evidence) AND json_extract(evidence, '$.backtestId') IS NOT NULL)`)
+    .run(t - RETENTION.walkForwardDays * DAY).changes;
+  return { jobs, candles, backtests };
 }
 
 export type DB = Database;

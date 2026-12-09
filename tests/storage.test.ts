@@ -24,10 +24,26 @@ describe('pruneHistory', () => {
       ins.run('coinbase:BTC-USD', tf, t - days * DAY - 1000);
     }
     ins.run('coinbase:BTC-USD', '1d', t - 900 * DAY); // a timeframe with no retention rule is left alone
-    expect(pruneHistory(t)).toEqual({ jobs: 2, candles: 2 });
+    expect(pruneHistory(t)).toEqual({ jobs: 2, candles: 2, backtests: 0 });
     expect((d.query('SELECT id FROM agent_jobs ORDER BY id').all() as { id: string }[]).map((r) => r.id)).toEqual(['j1', 'j4']);
     expect((d.query('SELECT COUNT(*) AS n FROM candles_cache').get() as { n: number }).n).toBe(3);
-    expect(pruneHistory(t)).toEqual({ jobs: 0, candles: 0 });
+    expect(pruneHistory(t)).toEqual({ jobs: 0, candles: 0, backtests: 0 });
+  });
+  test('old walk-forwards go, except the latest per strategy and coin and any a proposal cites', () => {
+    const d = getDb();
+    const t = 1_900_000_000_000, old = t - RETENTION.walkForwardDays * DAY - 1000, recent = t - RETENTION.walkForwardDays * DAY + 1000;
+    const bt = d.query('INSERT INTO backtests (id, ts, strategy_id, instrument, kind, result) VALUES (?,?,?,?,?,?)');
+    bt.run('w1', old - 2000, 'alpha', 'coinbase:BTC-USD', 'walkforward', '{}');  // superseded and old: goes
+    bt.run('w2', old - 1000, 'alpha', 'coinbase:BTC-USD', 'walkforward', '{}');  // superseded, old, but cited by a proposal: stays
+    bt.run('w3', recent, 'alpha', 'coinbase:BTC-USD', 'walkforward', '{}');      // latest for alpha/BTC: stays
+    bt.run('w4', old - 5000, 'alpha', 'coinbase:ETH-USD', 'walkforward', '{}');  // old but still the latest for alpha/ETH: stays
+    bt.run('w5', old - 5000, 'beta', 'coinbase:BTC-USD', 'walkforward', '{}');   // superseded by w6 and old: goes
+    bt.run('w6', old, 'beta', 'coinbase:BTC-USD', 'walkforward', '{}');          // latest for beta/BTC, however old: stays
+    bt.run('b1', old - 9000, 'alpha', 'coinbase:BTC-USD', 'backtest', '{}');     // single backtests are not touched
+    d.query("INSERT INTO proposals (id, ts, agent, strategy_id, kind, params, evidence, status) VALUES ('p1', ?, 'A08', 'alpha', 'params_update', '{}', ?, 'approved')").run(old, j({ backtestId: 'w2' }));
+    d.query("INSERT INTO proposals (id, ts, agent, strategy_id, kind, params, evidence, status) VALUES ('p2', ?, 'A08', 'alpha', 'params_update', '{}', 'not json', 'rejected')").run(old);
+    expect(pruneHistory(t).backtests).toBe(2);
+    expect((d.query('SELECT id FROM backtests ORDER BY id').all() as { id: string }[]).map((r) => r.id)).toEqual(['b1', 'w2', 'w3', 'w4', 'w6']);
   });
   test('research never asks for more history than the cache keeps', () => {
     expect(RETENTION.candleDays['5m']).toBeGreaterThan(30); // manual research allows up to 30 days on any timeframe

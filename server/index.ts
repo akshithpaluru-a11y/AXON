@@ -197,7 +197,7 @@ async function main() {
   setInterval(() => paper.snapshotEquity(), 60_000);
   // Bounded growth for pure logs and caches (agent job records, research candle cache); see RETENTION in core/db.
   const prune = () => {
-    try { const r = pruneHistory(); if (r.jobs || r.candles) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles`); }
+    try { const r = pruneHistory(); if (r.jobs || r.candles || r.backtests) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles, ${r.backtests} old walk-forwards`); }
     catch (e) { log('warn', 'db', `retention: ${(e as Error).message}`); }
   };
   prune();
