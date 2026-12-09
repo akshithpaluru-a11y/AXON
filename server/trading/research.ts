@@ -1,7 +1,7 @@
 // Research orchestration: runs backtests / walk-forward in an isolated Worker (no network, no credentials),
 // persists results, and manages the strategy registry + human-approved parameter proposals.
 import type { Candle } from '../../shared/types';
-import { getDb, audit, j, pj } from '../core/db';
+import { getDb, audit, j, pj, getSetting, setSetting } from '../core/db';
 import { now, sha, uid } from '../core/util';
 import { STRATEGIES, strategyById } from './strategies';
 import { DEFAULT_BT, type BtConfig } from './backtest';
@@ -15,8 +15,12 @@ export const researchStats = { runs: 0, failures: 0, lastMs: 0, maxConcurrent: 2
  *  without background research. User-requested runs and trade reviews still run (and count). On a slow or throttled
  *  machine jobs take longer, so research slows itself down instead of starving the live bot of CPU. */
 export const RESEARCH_DUTY = 0.05;
+// Kept in settings too, so the budget survives restarts (deploys, crashes, or a host that stops the machine).
 let restUntil = 0;
-export const researchRestUntil = () => restUntil;
+export function researchRestUntil(): number {
+  try { restUntil = Math.max(restUntil, getSetting<number>('research_rest_until', 0)); } catch { /* no database (tests) */ }
+  return restUntil;
+}
 
 export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<any> {
   if (running >= researchStats.maxConcurrent) return Promise.reject(new Error('research sandbox busy (max 2 concurrent jobs)'));
@@ -36,6 +40,7 @@ export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<a
     running--;
     const d = performance.now() - t0;
     restUntil = Math.max(restUntil, now() + d * (1 / RESEARCH_DUTY - 1));
+    try { setSetting('research_rest_until', restUntil); } catch { /* no database (tests) */ }
   });
 }
 

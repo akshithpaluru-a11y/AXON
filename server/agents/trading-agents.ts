@@ -3,10 +3,10 @@
 // A09 orchestrator (transparent, versioned scoring). No trade is forced: if nothing qualifies, nothing trades.
 import { register, agentBus } from './runtime';
 import { shared } from './state';
-import { barBus, bars } from '../analytics/bars';
+import { barBus, bars, lastBarAge } from '../analytics/bars';
 import { computeFeatures } from '../analytics/features';
 import { hub } from '../market/hub';
-import { getDb, getSetting, j } from '../core/db';
+import { getDb, getSetting, setSetting, j } from '../core/db';
 import { now, sha, uid, log } from '../core/util';
 import { primaryId } from '../core/registry';
 import { historyForResearch } from '../market/candles';
@@ -136,7 +136,11 @@ export const A08 = register({
     const strategies = all.filter((s) => strategyById.has(s.id));
     const pairs = strategies.flatMap((s) => assets.map((a) => ({ a, s })));
     if (!pairs.length) return { summary: `${head}; no strategies` };
-    const { a, s } = pairs[researchCursor++ % pairs.length];
+    // the rotation position is saved, so restarts continue the sweep instead of re-testing the first pair
+    const cursor = getSetting<number>('research_cursor', researchCursor);
+    const { a, s } = pairs[cursor % pairs.length];
+    researchCursor = cursor + 1;
+    setSetting('research_cursor', researchCursor);
     const def = strategyById.get(s.id)!;
     const inst = primaryId(a);
     const days = RESEARCH_DAYS[def.tf] ?? 14;
@@ -173,14 +177,20 @@ export const A09 = register({
 });
 
 /** One closed bar → evaluate every paper-approved strategy for that timeframe → score → route. */
-const lastEvaluated = new Map<string, number>(); // `${asset}|${tf}` -> bar time already evaluated
+/** At boot, a bar that closed less than this long ago and was not evaluated yet is evaluated (signals still fresh). */
+export const BOOT_CATCHUP_MS = 120_000;
+const lastEvaluated = new Map<string, number>(); // `${asset}|${tf}` -> bar time already evaluated (also saved, see below)
 /** Heartbeat for the UI: when strategies last checked a closed bar, and how many bars since boot. */
 export const evalStats = { lastAt: 0, bars: 0, lastAsset: '' };
 
 async function onBarClose(asset: string, tf: string) {
   const barT = bars(asset, tf as any).at(-1)?.t;
-  if (barT === undefined || lastEvaluated.get(`${asset}|${tf}`) === barT) return; // each closed bar is evaluated once
-  lastEvaluated.set(`${asset}|${tf}`, barT);
+  // Each closed bar is evaluated once, across restarts too: the last evaluated bar is saved, so a fresh process can
+  // pick up a bar that closed while it was booting without ever evaluating a bar twice.
+  const k = `${asset}|${tf}`;
+  if (barT === undefined || barT <= (lastEvaluated.get(k) ?? getSetting<number>(`eval_bar:${k}`, 0))) return;
+  lastEvaluated.set(k, barT);
+  setSetting(`eval_bar:${k}`, barT);
   if (!A03.cfg.assets.includes(asset)) return;
   // Every strategy on this timeframe is evaluated: paper-approved ones may trade; research and retired ones are
   // followed as shadow trades only, so they keep collecting forward evidence without risking money.
@@ -270,6 +280,11 @@ export function startTradingAgents() {
   // shadows that were open when AXON stopped catch up on the bars it has now
   for (const a of A03.cfg.assets) for (const tf of ['5m', '15m', '1h'] as const) {
     try { advanceShadows(a, tf, bars(a, tf)); } catch (e) { log('error', 'shadow', (e as Error).message); }
+  }
+  // A restart can land just after a bar closed; that bar arrives already in the seeded store, so no close event fires.
+  // Evaluate it now if it is still fresh enough to act on (onBarClose skips bars an earlier process evaluated).
+  for (const a of A03.cfg.assets) for (const tf of ['5m', '15m', '1h'] as const) {
+    if ((lastBarAge(a, tf) ?? Infinity) < BOOT_CATCHUP_MS) void onBarClose(a, tf).catch((e) => log('error', 'A09', (e as Error).message));
   }
   paperBus.on('risk', ({ decision, intent }) => {
     void A06.job(`gate ${intent.clientOrderId}`, async () => ({
