@@ -369,8 +369,10 @@ export function recentBrokerOrders(limit = 50) {
 
 /**
  * One row per AXON entry decision: what AXON's simulator did and what Alpaca's paper account did with it.
- * Gross P&L is price-only (before fees) for both, so the two fill models can be compared directly. Alpaca takes
- * buy-side crypto fees in the coin, which shows up as a slightly smaller quantity sold.
+ * Gross P&L is price-only (before fees) for both, so the two fill models can be compared directly: (average exit −
+ * average entry) × quantity bought. Alpaca takes buy-side crypto fees in the coin, so it sells slightly less than it
+ * bought; that shortfall is a fee and is left out here, as AXON's fees are. (Counting it made Alpaca look about
+ * 0.15% of the trade value worse than it did: $18.50 on the first live BTC cycle.)
  */
 export function mirrorComparison(limit = 30) {
   const db = getDb();
@@ -383,7 +385,10 @@ export function mirrorComparison(limit = 30) {
     const buy = sum('buy'), sell = sum('sell');
     const open = legs.some((l) => !TERMINAL.has(l.status));
     const simClosed = pos?.status === 'closed';
-    const alpacaEntry = buy.q > 0 ? buy.usd / buy.q : null;
+    const alpacaEntry = buy.q > 0 ? buy.usd / buy.q : null, alpacaExit = sell.q > 0 ? sell.usd / sell.q : null;
+    // Sold everything but the fee taken in the coin: price the whole quantity bought. Otherwise (dust left unsold),
+    // only what was actually sold.
+    const pnlQty = sell.q >= buy.q * 0.99 ? buy.q : sell.q;
     return {
       cycleId: e.cycle_id, ts: e.ts, symbol: e.symbol, axonOrderId: e.axon_order_id, positionId: pos?.id ?? null,
       sim: {
@@ -394,8 +399,8 @@ export function mirrorComparison(limit = 30) {
       alpaca: {
         status: e.status === 'skipped' ? 'skipped' : buy.q === 0 ? (open ? 'resting' : 'no fill') : open || sell.q < buy.q * 0.99 ? 'open' : 'closed',
         skipReason: e.status === 'skipped' || e.status === 'rejected' || e.status === 'error' ? e.error : null,
-        limitPrice: e.limit_price, entryQty: buy.q, entryPrice: alpacaEntry, exitQty: sell.q, exitPrice: sell.q > 0 ? sell.usd / sell.q : null,
-        grossPnl: buy.q > 0 && !open && sell.q > 0 ? sell.usd - buy.usd : null, legs: legs.length,
+        limitPrice: e.limit_price, entryQty: buy.q, entryPrice: alpacaEntry, exitQty: sell.q, exitPrice: alpacaExit,
+        grossPnl: alpacaEntry !== null && alpacaExit !== null && !open ? (alpacaExit - alpacaEntry) * pnlQty : null, legs: legs.length,
       },
       entryDiffBps: alpacaEntry !== null && ax?.avg_price ? ((alpacaEntry - ax.avg_price) / ax.avg_price) * 1e4 : null,
     };

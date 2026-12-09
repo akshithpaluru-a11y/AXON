@@ -253,7 +253,11 @@ describe('alpaca: following AXON', () => {
     expect(c.alpaca.entryPrice).toBe(99.98);
     expect(c.sim.exitReason).toBe('stop');
     expect(c.alpaca.exitPrice).toBe(97.4);
-    expect(c.alpaca.grossPnl).toBeCloseTo(heldAtExit * 97.4 - Number(entry.qty) * 99.98, 6); // closePosition sold the fee-reduced qty
+    expect(c.alpaca.exitQty).toBeCloseTo(heldAtExit, 9); // closePosition sold the fee-reduced qty...
+    expect(heldAtExit).toBeLessThan(Number(entry.qty));
+    // ...but gross P&L is price-only on the quantity bought, like AXON's: the coin fee is not counted as a price loss
+    expect(c.alpaca.grossPnl).toBeCloseTo((97.4 - 99.98) * Number(entry.qty), 6);
+    expect(c.sim.grossPnl).toBeCloseTo((c.sim.exitPrice! - c.sim.entryPrice!) * c.sim.entryQty, 6); // same basis for AXON
     m.stop();
   });
 
