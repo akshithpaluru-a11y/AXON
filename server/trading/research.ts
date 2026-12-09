@@ -11,9 +11,17 @@ export interface ResearchJob { kind: 'backtest' | 'walkforward'; bars: Candle[];
 let running = 0;
 export const researchStats = { runs: 0, failures: 0, lastMs: 0, maxConcurrent: 2 };
 
+/** Background research may use at most this share of wall time: a job that took d ms is followed by d·(1/duty − 1) ms
+ *  without background research. User-requested runs and trade reviews still run (and count). On a slow or throttled
+ *  machine jobs take longer, so research slows itself down instead of starving the live bot of CPU. */
+export const RESEARCH_DUTY = 0.05;
+let restUntil = 0;
+export const researchRestUntil = () => restUntil;
+
 export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<any> {
   if (running >= researchStats.maxConcurrent) return Promise.reject(new Error('research sandbox busy (max 2 concurrent jobs)'));
   running++;
+  const t0 = performance.now();
   const w = new Worker(new URL('./research-worker.ts', import.meta.url).href);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { w.terminate(); researchStats.failures++; reject(new Error(`research job timed out after ${timeoutMs}ms`)); }, timeoutMs);
@@ -24,7 +32,11 @@ export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<a
     };
     w.onerror = (e) => { clearTimeout(timer); w.terminate(); researchStats.failures++; reject(new Error(e.message)); };
     w.postMessage(job);
-  }).finally(() => { running--; });
+  }).finally(() => {
+    running--;
+    const d = performance.now() - t0;
+    restUntil = Math.max(restUntil, now() + d * (1 / RESEARCH_DUTY - 1));
+  });
 }
 
 export function saveBacktest(strategyId: string, params: unknown, instrument: string, tf: string, bars: Candle[], kind: string, result: unknown, cfg: BtConfig = DEFAULT_BT) {

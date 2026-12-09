@@ -1,0 +1,16 @@
+// Background research must rest after every sandbox job in proportion to how long the job took (RESEARCH_DUTY).
+import { expect, test } from 'bun:test';
+import { runResearch, researchRestUntil, RESEARCH_DUTY } from '../server/trading/research';
+
+test('a research job sets a rest period of about d·(1/duty − 1)', async () => {
+  const bars = Array.from({ length: 600 }, (_, i) => { const c = 100 + Math.sin(i / 9) * 2; return { t: i * 300_000, o: c, h: c + 0.5, l: c - 0.5, c, v: 10 + (i % 13) }; });
+  const before = Date.now();
+  const t0 = performance.now();
+  await runResearch({ kind: 'backtest', bars, strategyId: 'breakout_volume' }, 60_000);
+  const d = performance.now() - t0;
+  const rest = researchRestUntil() - before;
+  expect(RESEARCH_DUTY).toBeGreaterThan(0);
+  expect(RESEARCH_DUTY).toBeLessThan(0.25);
+  expect(rest).toBeGreaterThanOrEqual(d * (1 / RESEARCH_DUTY - 1) - 50);
+  expect(rest).toBeLessThanOrEqual(d / RESEARCH_DUTY + 1000);
+});

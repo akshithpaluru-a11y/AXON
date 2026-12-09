@@ -13,7 +13,7 @@ import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
-import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage } from '../trading/research';
+import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, RESEARCH_DUTY } from '../trading/research';
 import { openShadow, markShadow, advanceShadows, promotionStatus, pooledResearch } from '../trading/shadow';
 import { recentNews } from './news';
 import { remember } from './memory';
@@ -111,7 +111,8 @@ const RESEARCH_DAYS: Record<string, number> = { '5m': 14, '15m': 30, '1h': 120 }
 /** Research engine v2: every coin the quant agent trades, strategy by strategy (one strategy across all coins, then the
  *  next), so each strategy's pooled cross-coin result fills in quickly. Every cycle also checks whether a research or
  *  retired strategy has earned promotion (shadow + walk-forward evidence, see PROMOTION_RULES). With auto-apply on,
- *  improvements that clear the evidence bar are applied immediately; otherwise they wait on BOT for approval. */
+ *  improvements that clear the evidence bar are applied immediately; otherwise they wait on BOT for approval.
+ *  Walk-forwards run under a CPU budget (RESEARCH_DUTY), so a slow machine researches less often, not the bot less. */
 export const A08 = register({
   id: 'A08-research', name: 'Research & Backtest', role: 'Walk-forward validation on every traded coin in a sandboxed worker; proposes parameter changes and promotions, applies them only with auto-apply on; labels outcomes',
   kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'promote_strategy', 'label_outcomes'], dataSources: ['Coinbase history: 5m 14d, 15m 30d, 1h 120d', 'shadow trades'],
@@ -128,16 +129,18 @@ export const A08 = register({
       promoted.push(p.id);
       remember({ kind: 'decision', source: 'shadow-promotion', agent: 'A08-research', content: `Promoted ${p.id} from ${p.stage} to paper: ${p.shadow.closed} shadow trades, PF ${p.shadow.profitFactor?.toFixed(2)}, avg ${((p.shadow.avgRet ?? 0) * 100).toFixed(2)}%/trade; walk-forward PF ${p.research.profitFactor?.toFixed(2)} over ${p.research.assets} coins`, evidence: p });
     }
+    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}`;
+    const rest = researchRestUntil() - now();
+    if (rest > 0) return { summary: `${head}; walk-forward resting ${Math.ceil(rest / 60_000)} min (research CPU budget ${RESEARCH_DUTY * 100}%)`, outputs: { promoted } };
     const assets = A03.cfg.assets;
     const strategies = all.filter((s) => strategyById.has(s.id));
     const pairs = strategies.flatMap((s) => assets.map((a) => ({ a, s })));
-    if (!pairs.length) return { summary: `labelled ${labelled}; no strategies` };
+    if (!pairs.length) return { summary: `${head}; no strategies` };
     const { a, s } = pairs[researchCursor++ % pairs.length];
     const def = strategyById.get(s.id)!;
     const inst = primaryId(a);
     const days = RESEARCH_DAYS[def.tf] ?? 14;
     const hist = await historyForResearch(inst, def.tf, days);
-    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}`;
     if (hist.length < 1500) return { summary: `${head}; ${a} ${s.id}: only ${hist.length} bars, skipped` };
     const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: s.id, folds: 4 });
     const btId = saveBacktest(s.id, 'walk-forward grid', inst, def.tf, hist, 'walkforward', wf);

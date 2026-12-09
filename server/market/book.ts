@@ -1,53 +1,86 @@
 // L2 order book maintenance with integrity checks (crossed-book detection, Kraken CRC32 checksum).
 import type { BookLevel, BookSnapshot } from '../../shared/types';
 
+/** One side of a book: size by price, plus the prices kept sorted with the BEST level LAST. Venue books hold thousands
+ *  of levels and are read several times a second per instrument; most changes land near the top, so keeping the order
+ *  as updates arrive moves few elements, and reading the best level or the top N needs no scan or sort. */
+class BookSide {
+  readonly sizes = new Map<number, number>();
+  private keys: number[] = [];   // ascending; bids store the price, asks store −price, so the best level is always last
+  constructor(private readonly isBid: boolean) {}
+  private key(p: number) { return this.isBid ? p : -p; }
+  private price(k: number) { return this.isBid ? k : -k; }
+  private lowerBound(k: number) {
+    let lo = 0, hi = this.keys.length;
+    while (lo < hi) { const m = (lo + hi) >>> 1; if (this.keys[m] < k) lo = m + 1; else hi = m; }
+    return lo;
+  }
+  get size() { return this.sizes.size; }
+  set(p: number, s: number) {
+    if (s <= 0) {
+      if (this.sizes.delete(p)) this.keys.splice(this.lowerBound(this.key(p)), 1);
+      return;
+    }
+    if (!this.sizes.has(p)) { const k = this.key(p); this.keys.splice(this.lowerBound(k), 0, k); }
+    this.sizes.set(p, s);
+  }
+  load(levels: [number, number][]) {
+    this.sizes.clear();
+    for (const [p, s] of levels) if (s > 0) this.sizes.set(p, s);
+    this.keys = [...this.sizes.keys()].map((p) => this.key(p)).sort((a, b) => a - b);
+  }
+  best(): number | undefined { return this.keys.length ? this.price(this.keys[this.keys.length - 1]) : undefined; }
+  top(n: number): BookLevel[] {
+    const out: BookLevel[] = [];
+    for (let i = this.keys.length - 1; i >= 0 && out.length < n; i--) { const p = this.price(this.keys[i]); out.push({ p, s: this.sizes.get(p)! }); }
+    return out;
+  }
+  truncate(depth: number) {
+    if (this.keys.length <= depth) return;
+    for (const k of this.keys.splice(0, this.keys.length - depth)) this.sizes.delete(this.price(k));
+  }
+}
+
 export class L2Book {
-  bids = new Map<number, number>();
-  asks = new Map<number, number>();
+  private b = new BookSide(true);
+  private a = new BookSide(false);
   ts = 0;
   valid = false;
   reason: string | undefined = 'awaiting snapshot';
   updates = 0;
   constructor(public instrumentId: string, public depth = 50) {}
 
+  /** Read-only views of the levels by price. */
+  get bids(): ReadonlyMap<number, number> { return this.b.sizes; }
+  get asks(): ReadonlyMap<number, number> { return this.a.sizes; }
+
   snapshot(bids: [number, number][], asks: [number, number][], ts: number) {
-    this.bids.clear(); this.asks.clear();
-    for (const [p, s] of bids) if (s > 0) this.bids.set(p, s);
-    for (const [p, s] of asks) if (s > 0) this.asks.set(p, s);
+    this.b.load(bids); this.a.load(asks);
     this.ts = ts;
     this.valid = true;
     this.reason = undefined;
   }
 
   update(side: 'bid' | 'ask', price: number, size: number, ts: number) {
-    const m = side === 'bid' ? this.bids : this.asks;
-    if (size <= 0) m.delete(price); else m.set(price, size);
+    (side === 'bid' ? this.b : this.a).set(price, size);
     this.ts = Math.max(this.ts, ts);
     this.updates++;
   }
 
   /** Keep only the best `depth` levels each side (required for venues whose checksum covers a truncated book). */
-  truncate(depth = this.depth) {
-    const trim = (m: Map<number, number>, desc: boolean) => {
-      if (m.size <= depth) return;
-      const keys = [...m.keys()].sort((a, b) => (desc ? b - a : a - b));
-      for (const k of keys.slice(depth)) m.delete(k);
-    };
-    trim(this.bids, true); trim(this.asks, false);
-  }
+  truncate(depth = this.depth) { this.b.truncate(depth); this.a.truncate(depth); }
 
+  /** Best `n` levels each side, best first. */
   top(n = this.depth): { bids: BookLevel[]; asks: BookLevel[] } {
-    const bids = [...this.bids.entries()].sort((a, b) => b[0] - a[0]).slice(0, n).map(([p, s]) => ({ p, s }));
-    const asks = [...this.asks.entries()].sort((a, b) => a[0] - b[0]).slice(0, n).map(([p, s]) => ({ p, s }));
-    return { bids, asks };
+    return { bids: this.b.top(n), asks: this.a.top(n) };
   }
 
   /** Detect crossed/locked or empty books. Returns false (and invalidates) if the book cannot be trusted. */
   check(): boolean {
     if (!this.valid) return false;
-    const { bids, asks } = this.top(1);
-    if (!bids.length || !asks.length) { this.invalidate('empty side'); return false; }
-    if (bids[0].p >= asks[0].p) { this.invalidate(`crossed book ${bids[0].p} >= ${asks[0].p}`); return false; }
+    const bid = this.b.best(), ask = this.a.best();
+    if (bid === undefined || ask === undefined) { this.invalidate('empty side'); return false; }
+    if (bid >= ask) { this.invalidate(`crossed book ${bid} >= ${ask}`); return false; }
     return true;
   }
 
