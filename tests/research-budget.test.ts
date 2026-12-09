@@ -26,3 +26,12 @@ test('the rest period is saved and read back, so a restarted process keeps resti
   setSetting('research_rest_until', later);
   expect(researchRestUntil()).toBeGreaterThanOrEqual(later);
 });
+
+test('a new job never shortens a longer rest saved by an earlier process', async () => {
+  const { setSetting, getSetting } = await import('../server/core/db');
+  const far = Date.now() + 2 * 3600_000;
+  setSetting('research_rest_until', far);
+  const bars = Array.from({ length: 600 }, (_, i) => { const c = 100 + Math.sin(i / 5) * 2; return { t: i * 300_000, o: c, h: c + 0.5, l: c - 0.5, c, v: 10 + (i % 9) }; });
+  await runResearch({ kind: 'backtest', bars, strategyId: 'breakout_volume' }, 60_000);
+  expect(getSetting<number>('research_rest_until', 0)).toBeGreaterThanOrEqual(far);
+});

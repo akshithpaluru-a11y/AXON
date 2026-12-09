@@ -39,7 +39,8 @@ export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<a
   }).finally(() => {
     running--;
     const d = performance.now() - t0;
-    restUntil = Math.max(restUntil, now() + d * (1 / RESEARCH_DUTY - 1));
+    // merge with the saved deadline: a fresh process starts at 0 and must never shorten an earlier process's rest
+    restUntil = Math.max(researchRestUntil(), now() + d * (1 / RESEARCH_DUTY - 1));
     try { setSetting('research_rest_until', restUntil); } catch { /* no database (tests) */ }
   });
 }
