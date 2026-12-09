@@ -77,6 +77,16 @@ const MIGRATIONS: string[] = [
   CREATE TABLE broker_symbols (broker TEXT NOT NULL, symbol TEXT NOT NULL, instrument TEXT, state TEXT, cycle_id TEXT, since INTEGER, note TEXT,
     updated_at INTEGER, PRIMARY KEY (broker, symbol));
   `,
+  // 3: shadow trades. Every strategy signal, taken or not, followed forward on closed bars as if it had been traded.
+  `
+  CREATE TABLE shadow_trades (id TEXT PRIMARY KEY, ts INTEGER, strategy TEXT, strategy_id TEXT, stage TEXT, instrument TEXT, asset TEXT, tf TEXT,
+    direction TEXT, signal_t INTEGER, ref REAL, stop REAL, target REAL, max_bars INTEGER, candidate_id TEXT, outcome TEXT, blocked_by TEXT,
+    status TEXT, waited INTEGER, held INTEGER, last_bar_t INTEGER, entry_t INTEGER, entry REAL, entry_fee REAL, exit_t INTEGER, exit REAL,
+    exit_reason TEXT, ret REAL, r_mult REAL, updated_at INTEGER);
+  CREATE INDEX shadow_active ON shadow_trades(status, asset, tf);
+  CREATE INDEX shadow_ts ON shadow_trades(ts);
+  CREATE INDEX shadow_strategy ON shadow_trades(strategy_id, status);
+  `,
 ];
 
 export type DB = Database;

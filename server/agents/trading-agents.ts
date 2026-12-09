@@ -6,14 +6,15 @@ import { shared } from './state';
 import { barBus, bars } from '../analytics/bars';
 import { computeFeatures } from '../analytics/features';
 import { hub } from '../market/hub';
-import { getDb, j } from '../core/db';
+import { getDb, getSetting, j } from '../core/db';
 import { now, sha, uid, log } from '../core/util';
 import { primaryId } from '../core/registry';
 import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
-import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal } from '../trading/research';
+import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage } from '../trading/research';
+import { openShadow, markShadow, advanceShadows, promotionStatus, pooledResearch } from '../trading/shadow';
 import { recentNews } from './news';
 import { remember } from './memory';
 import { A08label } from './intel-agents';
@@ -105,35 +106,55 @@ export const A07 = register({
 });
 
 let researchCursor = 0;
-const RESEARCH_ASSETS = ['BTC', 'ETH', 'SOL'];
 /** History per timeframe: enough bars (>= 1500) for four walk-forward folds on each. */
 const RESEARCH_DAYS: Record<string, number> = { '5m': 14, '15m': 30, '1h': 120 };
+/** Research engine v2: every coin the quant agent trades, strategy by strategy (one strategy across all coins, then the
+ *  next), so each strategy's pooled cross-coin result fills in quickly. Every cycle also checks whether a research or
+ *  retired strategy has earned promotion (shadow + walk-forward evidence, see PROMOTION_RULES). With auto-apply on,
+ *  improvements that clear the evidence bar are applied immediately; otherwise they wait on BOT for approval. */
 export const A08 = register({
-  id: 'A08-research', name: 'Research & Backtest', role: 'Walk-forward validation in a sandboxed worker; proposes (never applies) parameter changes; labels outcomes',
-  kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'label_outcomes'], dataSources: ['Coinbase history: 5m 14d, 15m 30d, 1h 120d'],
-  intervalMs: 10 * 60_000, timeoutMs: 6 * 60_000, canTrade: false,
+  id: 'A08-research', name: 'Research & Backtest', role: 'Walk-forward validation on every traded coin in a sandboxed worker; proposes parameter changes and promotions, applies them only with auto-apply on; labels outcomes',
+  kind: 'deterministic', tools: ['history', 'walk_forward', 'propose_params', 'promote_strategy', 'label_outcomes'], dataSources: ['Coinbase history: 5m 14d, 15m 30d, 1h 120d', 'shadow trades'],
+  intervalMs: 5 * 60_000, timeoutMs: 4 * 60_000, canTrade: false,
   async run() {
     const labelled = await A08label();
-    const strategies = listStrategies().filter((s) => s.stage !== 'retired');
-    const pairs = RESEARCH_ASSETS.flatMap((a) => strategies.map((s) => ({ a, s })));
+    const all = listStrategies();
+    const auto = getSetting<boolean>('review_auto_apply', false);
+    // promotions first: cheap (database only) and the reason this engine exists
+    const promoted: string[] = [];
+    for (const p of promotionStatus(all).filter((x) => x.ready)) {
+      if (!auto) continue;
+      setStrategyStage(p.id, 'paper', 'A08-research (promotion, auto-apply on)');
+      promoted.push(p.id);
+      remember({ kind: 'decision', source: 'shadow-promotion', agent: 'A08-research', content: `Promoted ${p.id} from ${p.stage} to paper: ${p.shadow.closed} shadow trades, PF ${p.shadow.profitFactor?.toFixed(2)}, avg ${((p.shadow.avgRet ?? 0) * 100).toFixed(2)}%/trade; walk-forward PF ${p.research.profitFactor?.toFixed(2)} over ${p.research.assets} coins`, evidence: p });
+    }
+    const assets = A03.cfg.assets;
+    const strategies = all.filter((s) => strategyById.has(s.id));
+    const pairs = strategies.flatMap((s) => assets.map((a) => ({ a, s })));
     if (!pairs.length) return { summary: `labelled ${labelled}; no strategies` };
     const { a, s } = pairs[researchCursor++ % pairs.length];
     const def = strategyById.get(s.id)!;
     const inst = primaryId(a);
     const days = RESEARCH_DAYS[def.tf] ?? 14;
     const hist = await historyForResearch(inst, def.tf, days);
-    if (hist.length < 1500) return { summary: `labelled ${labelled}; ${a} ${s.id}: only ${hist.length} bars, skipped` };
+    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}`;
+    if (hist.length < 1500) return { summary: `${head}; ${a} ${s.id}: only ${hist.length} bars, skipped` };
     const wf = await runResearch({ kind: 'walkforward', bars: hist, strategyId: s.id, folds: 4 });
     const btId = saveBacktest(s.id, 'walk-forward grid', inst, def.tf, hist, 'walkforward', wf);
     const oos = wf.oos;
-    let proposal: string | null = null;
+    let proposal: string | null = null, applied = false;
     const lastParams = wf.folds.at(-1)?.params;
     const changed = lastParams && JSON.stringify(lastParams) !== JSON.stringify(s.params);
-    if (changed && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05) {
-      proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Requires human approval; past performance does not guarantee future results.' });
+    if (changed && s.stage !== 'retired' && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05) {
+      proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Past performance does not guarantee future results.' });
+      if (proposal && auto) { decideProposal(proposal, true, 'A08-research (auto-apply on)', 'walk-forward evidence bar met'); applied = true; }
     }
+    const pooled = pooledResearch(s.id);
     remember({ kind: 'computed', source: 'walk-forward', asset: a, agent: 'A08-research', content: `${s.id} on ${a} ${def.tf}/${days}d walk-forward: ${oos.trades} OOS trades, expectancy ${oos.expectancy?.toFixed(2)}, PF ${oos.profitFactor?.toFixed(2)}`, evidence: { backtestId: btId } });
-    return { summary: `labelled ${labelled}; ${s.id}/${a}: ${hist.length} bars, ${wf.combosTried} param sets, OOS ${oos.trades} trades, exp ${Number(oos.expectancy).toFixed(2)}${proposal ? `; proposal ${proposal} pending approval` : ''}`, outputs: { backtestId: btId, proposal } };
+    return {
+      summary: `${head}; ${s.id}/${a}: ${hist.length} bars, ${wf.combosTried} param sets, OOS ${oos.trades} trades, exp ${Number(oos.expectancy).toFixed(2)}; all coins so far: ${pooled.trades} trades over ${pooled.assets} coins, PF ${pooled.profitFactor?.toFixed(2) ?? '—'}${proposal ? `; proposal ${proposal} ${applied ? 'APPLIED (auto-apply on)' : 'pending approval'}` : ''}`,
+      outputs: { backtestId: btId, proposal, applied, promoted },
+    };
   },
 });
 
@@ -157,24 +178,36 @@ async function onBarClose(asset: string, tf: string) {
   const barT = bars(asset, tf as any).at(-1)?.t;
   if (barT === undefined || lastEvaluated.get(`${asset}|${tf}`) === barT) return; // each closed bar is evaluated once
   lastEvaluated.set(`${asset}|${tf}`, barT);
-  const approved = listStrategies().filter((s) => paperApproved(s) && s.tf === tf && (A03.cfg.permittedStrategies?.includes(s.id) ?? true));
-  if (!approved.length || !A03.cfg.assets.includes(asset)) return;
+  if (!A03.cfg.assets.includes(asset)) return;
+  // Every strategy on this timeframe is evaluated: paper-approved ones may trade; research and retired ones are
+  // followed as shadow trades only, so they keep collecting forward evidence without risking money.
+  const all = listStrategies().filter((s) => s.tf === tf && strategyById.has(s.id));
+  if (!all.length) return;
+  const isLive = (s: (typeof all)[number]) => paperApproved(s) && (A03.cfg.permittedStrategies?.includes(s.id) ?? true);
+  const nLive = all.filter(isLive).length;
   evalStats.lastAt = now(); evalStats.bars++; evalStats.lastAsset = asset;
-  const signals: { s: (typeof approved)[number]; sig: StrategySignal }[] = [];
+  const signals: { s: (typeof all)[number]; sig: StrategySignal; shadowId: string | null }[] = [];
+  let shadows = 0;
   await A03.job(`evaluate ${asset} ${tf} close`, async () => {
     const window = bars(asset, tf as any).slice(-WINDOW);
-    for (const s of approved) {
+    for (const s of all) {
       const def = strategyById.get(s.id)!;
       const sig = def.evaluate(window, { ...def.defaults, ...s.params });
-      if (sig) {
-        signals.push({ s, sig });
-        getDb().query('INSERT INTO signals (id, ts, agent, strategy, instrument, direction, score, horizon, evidence, invalidation, expires_at, status, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(uid('s'), now(), 'A03-quant', `${s.id}@${s.version}`, primaryId(asset), sig.direction, null, `${sig.maxBars}x${tf}`, j(sig.evidence), `stop ${sig.stop}`, now() + paper.policy.signalTtlMs, 'raw', sig.rationale);
-      }
+      if (!sig) continue;
+      const live = isLive(s);
+      const shadowId = openShadow({ strategy: `${s.id}@${s.version}`, strategyId: s.id, stage: live ? 'paper' : s.stage === 'paper' ? 'not_permitted' : s.stage, instrument: primaryId(asset), asset, tf, sig });
+      if (shadowId) shadows++;
+      if (!live) continue;
+      signals.push({ s, sig, shadowId });
+      getDb().query('INSERT INTO signals (id, ts, agent, strategy, instrument, direction, score, horizon, evidence, invalidation, expires_at, status, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(uid('s'), now(), 'A03-quant', `${s.id}@${s.version}`, primaryId(asset), sig.direction, null, `${sig.maxBars}x${tf}`, j(sig.evidence), `stop ${sig.stop}`, now() + paper.policy.signalTtlMs, 'raw', sig.rationale);
     }
-    return { summary: `${asset}: ${approved.length} strategies evaluated on ${window.length} closed bars; ${signals.length} signal(s)`, signals: signals.length };
+    return { summary: `${asset}: ${nLive} live + ${all.length - nLive} shadow-only strategies evaluated on ${window.length} closed ${tf} bars; ${signals.length} signal(s); ${shadows} new shadow trade(s)`, signals: signals.length };
   });
-  for (const { s, sig } of signals) await A09.job(`score ${s.id} ${asset}`, () => route(asset, tf, s, sig));
+  for (const { s, sig, shadowId } of signals) {
+    const r = await A09.job(`score ${s.id} ${asset}`, () => route(asset, tf, s, sig));
+    markShadow(shadowId, r?.candId ?? null);
+  }
 }
 
 async function route(asset: string, tf: string, s: ReturnType<typeof listStrategies>[number], sig: StrategySignal) {
@@ -186,12 +219,12 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   const base = { instrument, strategy: `${s.id}@${s.version}`, direction: sig.direction, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION }, expiresAt, regime };
   if (scored.reject || scored.score < SCORE_THRESHOLD) {
     const reason = scored.reject ?? `score ${scored.score} < ${SCORE_THRESHOLD}`;
-    recordCandidate({ ...base, status: 'rejected', reasons: { reject: reason, parts: scored.parts } });
-    return { summary: `${asset} ${s.id} rejected: ${reason}` };
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: reason, parts: scored.parts } });
+    return { summary: `${asset} ${s.id} rejected: ${reason}`, candId: cid };
   }
   if (now() > expiresAt) {
-    recordCandidate({ ...base, status: 'expired', reasons: { parts: scored.parts } });
-    return { summary: `${asset} ${s.id} expired before routing` };
+    const cid = recordCandidate({ ...base, status: 'expired', reasons: { parts: scored.parts } });
+    return { summary: `${asset} ${s.id} expired before routing`, candId: cid };
   }
   const book = hub.books.get(instrument);
   // Limit style joins the near side (post-only, maker fee, fill not guaranteed): the best bid for a long, the best
@@ -199,13 +232,13 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   const limit = PAPER_CONFIG.orderStyle === 'limit';
   const top = limit === !short ? book?.bids[0] : book?.asks[0];
   if (limit && !(book?.valid && top)) {
-    recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'no valid book to price a limit order', parts: scored.parts } });
-    return { summary: `${asset} ${s.id} rejected: no valid book` };
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'no valid book to price a limit order', parts: scored.parts } });
+    return { summary: `${asset} ${s.id} rejected: no valid book`, candId: cid };
   }
   const ref = book?.valid && top ? top.p : sig.ref;
   if (short ? ref <= sig.target || ref >= sig.stop : ref >= sig.target || ref <= sig.stop) {
-    recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts: scored.parts } });
-    return { summary: `${asset} ${s.id} rejected: price moved past levels` };
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts: scored.parts } });
+    return { summary: `${asset} ${s.id} rejected: price moved past levels`, candId: cid };
   }
   const candId = recordCandidate({ ...base, status: 'routed', reasons: { parts: scored.parts } });
   const clientOrderId = 'ax-' + sha(`${s.id}|${instrument}|${sig.barTime}`).slice(0, 20);
@@ -221,12 +254,20 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
     const failed = r.decision.checks.filter((c) => !c.pass).map((c) => c.name);
     return { summary: r.decision.approved ? `${short ? 'SHORT ' : ''}order ${r.orderId} qty ${r.decision.qty.toPrecision(4)}` : `risk rejected: ${failed.join(', ')}` };
   });
-  return { summary: `${asset} ${s.id} score ${scored.score} → ${res?.summary ?? 'execution agent paused'}` };
+  return { summary: `${asset} ${s.id} score ${scored.score} → ${res?.summary ?? 'execution agent paused'}`, candId };
 }
 
 /** Wire event-driven behaviour. Called once at boot. */
 export function startTradingAgents() {
-  barBus.on('close', ({ asset, tf }) => { if (tf === '5m' || tf === '15m' || tf === '1h') void onBarClose(asset, tf).catch((e) => log('error', 'A09', (e as Error).message)); });
+  barBus.on('close', ({ asset, tf }) => {
+    if (tf !== '5m' && tf !== '15m' && tf !== '1h') return;
+    try { advanceShadows(asset, tf, bars(asset, tf)); } catch (e) { log('error', 'shadow', (e as Error).message); }
+    void onBarClose(asset, tf).catch((e) => log('error', 'A09', (e as Error).message));
+  });
+  // shadows that were open when AXON stopped catch up on the bars it has now
+  for (const a of A03.cfg.assets) for (const tf of ['5m', '15m', '1h'] as const) {
+    try { advanceShadows(a, tf, bars(a, tf)); } catch (e) { log('error', 'shadow', (e as Error).message); }
+  }
   paperBus.on('risk', ({ decision, intent }) => {
     void A06.job(`gate ${intent.clientOrderId}`, async () => ({
       summary: `${intent.instrumentId} ${decision.approved ? 'APPROVED' : 'REJECTED'} (${decision.checks.filter((c) => c.pass).length}/${decision.checks.length} checks)${decision.approved ? '' : ': ' + decision.checks.filter((c) => !c.pass).map((c) => c.name).join(', ')}`,

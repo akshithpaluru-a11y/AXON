@@ -10,6 +10,7 @@ import { sizeMultiplier, ADAPTIVE_RULES, ADAPTIVE_VERSION } from '../trading/ada
 import { STRATEGIES } from '../trading/strategies';
 import { SCORE_THRESHOLD, evalStats } from '../agents/trading-agents';
 import { ASSETS } from '../core/registry';
+import { shadowStats } from '../trading/shadow';
 
 const ACTOR = 'operator';
 
@@ -60,6 +61,9 @@ get('/bot/summary', () => {
     adaptive: { version: ADAPTIVE_VERSION, rules: ADAPTIVE_RULES },
   };
 });
+
+// Shadow trades: every signal followed as if taken (see server/trading/shadow.ts). Real outcomes only; empty until signals close.
+get('/shadow/stats', (_r, _p, url) => shadowStats(qn(url, 'days', 7, 1, 60), new Map(listStrategies().map((s) => [s.id, { stage: s.stage, approved_at: s.approved_at }]))));
 
 post('/bot/auto-apply', async (req) => { const b = await body(req); setAutoApply(!!b.on, ACTOR); return { autoApply: autoApply() }; });
 post('/bot/strategy/:id/:action', (_r, p) => {

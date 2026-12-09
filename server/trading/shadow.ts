@@ -1,0 +1,174 @@
+// Shadow trades: every strategy signal (paper, research or retired strategies alike) is followed forward on real closed
+// bars as if it had been traded, using shared/shadow.ts (the backtester's fill, exit and cost rules). Nothing is ordered.
+// A few real trades a day become dozens of measured outcomes, which answer two questions with live data:
+//   1. does each strategy make money after costs, including the ones not allowed to trade yet;
+//   2. does each blocking rule (regime filter, score bar, each risk check) save money or cost it.
+// Like the backtester, a strategy holds at most one shadow per instrument at a time, so overlapping signals on
+// consecutive bars do not inflate the counts.
+import { getDb, getSetting } from '../core/db';
+import { now, uid } from '../core/util';
+import { tfMs, type Timeframe } from '../../shared/timeframes';
+import { newShadow, stepShadow, type Shadow, type ShadowCosts } from '../../shared/shadow';
+import { tradeStats } from '../../shared/stats';
+import type { Candle } from '../../shared/types';
+import { EXEC } from './exec-config';
+import { DEFAULT_BT } from './backtest';
+import type { StrategySignal } from './strategies';
+
+export const SHADOW_VERSION = 'shadow-v1';
+export const SHADOW_COSTS: ShadowCosts = {
+  style: EXEC.orderStyle, makerFee: EXEC.makerFee, takerFee: EXEC.takerFee, slippageBps: DEFAULT_BT.slippageBps,
+  borrowPer4h: EXEC.borrowFeePer4h, ttlBars: DEFAULT_BT.limitTtlBars ?? 1,
+};
+/** A research or retired strategy goes live only with forward (shadow) and historical (walk-forward) evidence. */
+export const PROMOTION_RULES = { minTrades: 30, minProfitFactor: 1.15, lookbackDays: 21, minResearchAssets: 3 };
+const GAP_BARS = 3; // a hole this many bars wide in the bar store voids the shadow instead of guessing through it
+
+interface Row {
+  id: string; ts: number; strategy: string; strategy_id: string; stage: string; instrument: string; asset: string; tf: string;
+  direction: 'long' | 'short'; signal_t: number; ref: number; stop: number; target: number; max_bars: number; candidate_id: string | null;
+  outcome: string | null; blocked_by: string | null; status: string; waited: number; held: number; last_bar_t: number;
+  entry_t: number | null; entry: number | null; entry_fee: number; exit_t: number | null; exit: number | null; exit_reason: string | null;
+  ret: number | null; r_mult: number | null;
+}
+
+const toShadow = (r: Row): Shadow => ({
+  direction: r.direction, ref: r.ref, stop: r.stop, target: r.target, maxBars: r.max_bars, status: r.status as Shadow['status'],
+  waited: r.waited, entryT: r.entry_t, entry: r.entry, entryFee: r.entry_fee ?? 0, held: r.held, exitT: r.exit_t, exit: r.exit,
+  exitReason: r.exit_reason, ret: r.ret, rMult: r.r_mult,
+});
+
+/** Start following a signal. Returns null when this strategy already follows one on this instrument. */
+export function openShadow(o: { strategy: string; strategyId: string; stage: string; instrument: string; asset: string; tf: string; sig: StrategySignal }): string | null {
+  const db = getDb();
+  if (db.query("SELECT 1 FROM shadow_trades WHERE strategy_id=? AND instrument=? AND status IN ('pending','open')").get(o.strategyId, o.instrument)) return null;
+  const s = newShadow(o.sig);
+  const id = uid('sh');
+  const shadowOnly = o.stage !== 'paper';
+  db.query(`INSERT INTO shadow_trades (id, ts, strategy, strategy_id, stage, instrument, asset, tf, direction, signal_t, ref, stop, target, max_bars,
+    outcome, blocked_by, status, waited, held, last_bar_t, entry_fee, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, now(), o.strategy, o.strategyId, o.stage, o.instrument, o.asset, o.tf, s.direction, o.sig.barTime, s.ref, s.stop, s.target, s.maxBars,
+      shadowOnly ? 'shadow_only' : null, shadowOnly ? `stage:${o.stage}` : null, s.status, 0, 0, o.sig.barTime, 0, now());
+  return id;
+}
+
+/** What the live bot did with the signal, read back from its candidate (and order) rows. */
+export function classifyCandidate(candidateId: string | null): { outcome: string; blockedBy: string | null } {
+  if (!candidateId) return { outcome: 'blocked', blockedBy: 'not_routed' };
+  const db = getDb();
+  const c = db.query('SELECT status, reasons, order_id FROM candidates WHERE id=?').get(candidateId) as { status: string; reasons: string; order_id: string | null } | null;
+  if (!c) return { outcome: 'blocked', blockedBy: 'not_routed' };
+  if (c.status === 'ordered') return { outcome: 'traded', blockedBy: null };
+  if (c.status === 'expired') return { outcome: 'blocked', blockedBy: 'expired' };
+  if (c.status === 'risk_rejected') {
+    const o = c.order_id ? db.query('SELECT reject_reason FROM orders WHERE id=?').get(c.order_id) as { reject_reason: string | null } | null : null;
+    const checks = [...String(o?.reject_reason ?? '').matchAll(/(?:^|; )([a-z_]+):/g)].map((m) => m[1]);
+    return { outcome: 'blocked', blockedBy: `risk:${checks.length ? checks.join('+') : 'unknown'}` };
+  }
+  let reject = '';
+  try { reject = String(JSON.parse(c.reasons)?.reject ?? ''); } catch { /* malformed reasons: leave unclassified */ }
+  if (reject.startsWith('regime_mismatch')) return { outcome: 'blocked', blockedBy: 'regime' };
+  if (reject.startsWith('score ')) return { outcome: 'blocked', blockedBy: 'score' };
+  if (reject.startsWith('no valid book')) return { outcome: 'blocked', blockedBy: 'no_book' };
+  if (reject.startsWith('price ')) return { outcome: 'blocked', blockedBy: 'price_moved' };
+  return { outcome: 'blocked', blockedBy: reject ? reject.split(':')[0].replace(/\s+/g, '_').slice(0, 40) : c.status };
+}
+
+export function markShadow(id: string | null, candidateId: string | null) {
+  if (!id) return;
+  const { outcome, blockedBy } = classifyCandidate(candidateId);
+  getDb().query('UPDATE shadow_trades SET candidate_id=?, outcome=?, blocked_by=?, updated_at=? WHERE id=?').run(candidateId, outcome, blockedBy, now(), id);
+}
+
+/** Step every active shadow on (asset, tf) through the closed bars it has not seen yet. Returns how many closed. */
+export function advanceShadows(asset: string, tf: Timeframe, store: Candle[]): number {
+  const db = getDb();
+  const rows = db.query("SELECT * FROM shadow_trades WHERE status IN ('pending','open') AND asset=? AND tf=?").all(asset, tf) as Row[];
+  if (!rows.length || !store.length) return 0;
+  const step = tfMs(tf);
+  const upd = db.query(`UPDATE shadow_trades SET status=?, waited=?, held=?, last_bar_t=?, entry_t=?, entry=?, entry_fee=?, exit_t=?, exit=?, exit_reason=?,
+    ret=?, r_mult=?, updated_at=? WHERE id=?`);
+  let closed = 0;
+  for (const r of rows) {
+    let s = toShadow(r), last = r.last_bar_t, voided = false;
+    for (const b of store) {
+      if (b.t <= last) continue;
+      if (b.t - last > GAP_BARS * step) { voided = true; break; }
+      s = stepShadow(s, b, SHADOW_COSTS);
+      last = b.t;
+      if (s.status === 'closed' || s.status === 'missed') break;
+    }
+    const status = voided ? 'void' : s.status;
+    if (status === 'closed') closed++;
+    upd.run(status, s.waited, s.held, last, s.entryT, s.entry, s.entryFee, s.exitT, s.exit, voided ? 'data_gap' : s.exitReason, s.ret, s.rMult, now(), r.id);
+  }
+  return closed;
+}
+
+type Stats = { signals: number; closed: number; missed: number; open: number; wins: number; winRate: number | null; avgRet: number | null; profitFactor: number | null; sumRet: number };
+function summarize(rows: Pick<Row, 'status' | 'ret'>[]): Stats {
+  const rets = rows.filter((r) => r.status === 'closed' && r.ret !== null).map((r) => r.ret!);
+  const st = tradeStats(rets);
+  const fin = (x: number) => (Number.isFinite(x) ? x : null);
+  return {
+    signals: rows.length, closed: rets.length, missed: rows.filter((r) => r.status === 'missed').length,
+    open: rows.filter((r) => r.status === 'open' || r.status === 'pending').length, wins: st.wins,
+    winRate: fin(st.winRate), avgRet: fin(st.expectancy), profitFactor: st.profitFactor === Infinity ? null : fin(st.profitFactor), sumRet: st.net,
+  };
+}
+
+/** Walk-forward results pooled across coins: the latest run per instrument in the last 14 days. */
+export function pooledResearch(strategyId: string) {
+  const rows = getDb().query(`SELECT instrument, result FROM backtests WHERE strategy_id=? AND kind='walkforward' AND ts > ? ORDER BY ts DESC`)
+    .all(strategyId, now() - 14 * 86_400_000) as { instrument: string; result: string }[];
+  const seen = new Set<string>();
+  let trades = 0, gp = 0, gl = 0;
+  for (const r of rows) {
+    if (seen.has(r.instrument)) continue;
+    seen.add(r.instrument);
+    try {
+      const o = JSON.parse(r.result)?.oos;
+      if (!o) continue;
+      trades += Number(o.trades) || 0; gp += Number(o.grossProfit) || 0; gl += Number(o.grossLoss) || 0;
+    } catch { /* skip unreadable result */ }
+  }
+  return { assets: seen.size, trades, profitFactor: gl > 0 ? gp / gl : null, expectancy: trades ? (gp - gl) / trades : null };
+}
+
+/** Research/retired strategies that have earned a place: forward shadow evidence since their last stage change, plus
+ *  positive walk-forward results pooled across several coins. */
+export function promotionStatus(strategies: { id: string; stage: string; approved_at: number }[]) {
+  const db = getDb();
+  const R = PROMOTION_RULES;
+  return strategies.filter((s) => s.stage === 'research' || s.stage === 'retired').map((s) => {
+    const since = Math.max(s.approved_at ?? 0, now() - R.lookbackDays * 86_400_000);
+    const rows = db.query("SELECT status, ret FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Pick<Row, 'status' | 'ret'>[];
+    const sh = summarize(rows);
+    const wf = pooledResearch(s.id);
+    const ready = sh.closed >= R.minTrades && (sh.profitFactor ?? 0) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0
+      && wf.assets >= R.minResearchAssets && (wf.expectancy ?? 0) > 0;
+    return { id: s.id, stage: s.stage, shadow: sh, research: wf, ready };
+  });
+}
+
+/** Everything the BOT page shows: totals, per strategy, per blocking rule, and the latest shadows. */
+export function shadowStats(days = 7, stages: Map<string, { stage: string; approved_at: number }> = new Map()) {
+  const db = getDb();
+  const rows = db.query("SELECT * FROM shadow_trades WHERE ts > ? AND status != 'void'").all(now() - days * 86_400_000) as Row[];
+  const group = (key: (r: Row) => string | null) => {
+    const m = new Map<string, Row[]>();
+    for (const r of rows) { const k = key(r); if (!k) continue; const g = m.get(k); if (g) g.push(r); else m.set(k, [r]); }
+    return m;
+  };
+  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...summarize(rs), research: pooledResearch(id) }))
+    .sort((a, b) => b.signals - a.signals);
+  const byBlock = [...group((r) => (r.outcome === 'blocked' ? r.blocked_by : r.outcome === 'traded' ? 'traded' : null))].map(([rule, rs]) => ({ rule, ...summarize(rs) }))
+    .sort((a, b) => b.signals - a.signals);
+  const recent = db.query("SELECT id, ts, strategy_id, instrument, tf, direction, outcome, blocked_by, status, entry, exit, exit_reason, ret, r_mult, exit_t FROM shadow_trades ORDER BY ts DESC LIMIT 40").all();
+  const promo = promotionStatus([...stages].map(([id, v]) => ({ id, ...v })));
+  return {
+    asOf: now(), days, version: SHADOW_VERSION, costs: SHADOW_COSTS, rules: PROMOTION_RULES, autoApply: getSetting<boolean>('review_auto_apply', false),
+    totals: summarize(rows), blocked: summarize(rows.filter((r) => r.outcome === 'blocked')), traded: summarize(rows.filter((r) => r.outcome === 'traded')),
+    byStrategy, byBlock, promotion: promo, recent,
+  };
+}
