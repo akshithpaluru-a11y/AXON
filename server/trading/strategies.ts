@@ -337,6 +337,68 @@ export const HIGHER_TF: StrategyDef[] = [
 ];
 STRATEGIES.push(...HIGHER_TF);
 
+/**
+ * Hourly long strategies from the Dec 2026 strategy hunt: 2 years of Coinbase 1h bars on all 16 coins, parameters chosen
+ * on year 1 and checked on year 2, each compared with random-timing longs under the same exits. In two bear years
+ * (every coin fell 50-90%) random longs lost about 0.15R a trade at futures fees; these two made about +0.1 to +0.16R in
+ * BOTH years, on 9-12 of 16 coins. At AXON's spot fees they only broke even (fees eat about 0.1R), so they seed in
+ * research: shadow-tracked at spot and futures costs, promoted only if forward evidence clears the usual bar.
+ * Shorts were tested too and dropped: they made money only because everything fell, no better than random shorts.
+ */
+const SWING_1H: StrategyDef[] = [
+  {
+    id: 'breakout_week', version: '1.0.0', name: 'Weekly breakout (long) (1h)', tf: '1h', seedStage: 'research',
+    description: 'Buy the first hourly close above the highest high of the previous week (168 bars): a time-series trend entry with a wide ATR stop.',
+    regimes: ['trending_up', 'trending_down', 'range'], direction: 'long',
+    defaults: { n: 168, atrMult: 3, rr: 4, maxBars: 48 },
+    grid: { n: [120, 168, 240], atrMult: [2, 3], rr: [3, 4], maxBars: [48, 168] },
+    minBars: 250,
+    evaluate(b, p, ctx) {
+      if (b.length < p.n + 20) return null;
+      const k = ctx ?? new IndCtx(b);
+      const i = b.length - 1, x = b[i], prev = b[i - 1];
+      const hi = k.priorHigh(p.n);
+      if (!(x.c > hi)) return null;
+      let prevHi = -Infinity; // the n bars before the previous bar: was the previous close already through?
+      for (let j = i - 1 - p.n; j < i - 1; j++) if (b[j].h > prevHi) prevHi = b[j].h;
+      if (prev.c > prevHi) return null;
+      const a = k.atr(14)[i];
+      if (!(a > 0)) return null;
+      const stop = x.c - p.atrMult * a;
+      return {
+        direction: 'long', ref: x.c, stop, target: x.c + p.rr * (x.c - stop), maxBars: p.maxBars, barTime: x.t,
+        rationale: `Weekly breakout: close ${x.c} above the ${p.n}-bar high ${hi}.`,
+        evidence: [{ fact: `${p.n}-bar high`, value: hi }, { fact: 'ATR14', value: a }],
+      };
+    },
+  },
+  {
+    id: 'momentum_24h', version: '1.0.0', name: '24h momentum (long) (1h)', tf: '1h', seedStage: 'research',
+    description: 'Buy when the move over the last lb hours first exceeds z volatility units (ATR14 x sqrt(lb)): follow an unusually strong rise.',
+    regimes: ['trending_up', 'trending_down', 'range'], direction: 'long',
+    defaults: { z: 1.5, lb: 24, atrMult: 3, rr: 4, maxBars: 48 },
+    grid: { z: [1.25, 1.5, 2], lb: [24, 48], atrMult: [2, 3], rr: [2, 4] },
+    minBars: 120,
+    evaluate(b, p, ctx) {
+      const i = b.length - 1;
+      if (i < p.lb + 20) return null;
+      const k = ctx ?? new IndCtx(b);
+      const a = k.atr(14)[i];
+      if (!(a > 0)) return null;
+      const unit = a * Math.sqrt(p.lb);
+      const m = (b[i].c - b[i - p.lb].c) / unit, mPrev = (b[i - 1].c - b[i - 1 - p.lb].c) / unit;
+      if (!(m > p.z) || mPrev > p.z) return null;
+      const x = b[i], stop = x.c - p.atrMult * a;
+      return {
+        direction: 'long', ref: x.c, stop, target: x.c + p.rr * (x.c - stop), maxBars: p.maxBars, barTime: x.t,
+        rationale: `${p.lb}h momentum: move of ${m.toFixed(2)} volatility units (threshold ${p.z}).`,
+        evidence: [{ fact: `${p.lb}h move (ATR·sqrt units)`, value: m }, { fact: 'ATR14', value: a }],
+      };
+    },
+  },
+];
+STRATEGIES.push(...SWING_1H);
+
 /** Longest a widened trade's time stop may stretch, as a multiple of the strategy's own maxBars. */
 const MAX_HOLD_STRETCH = 4;
 /**
