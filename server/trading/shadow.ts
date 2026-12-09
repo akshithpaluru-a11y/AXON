@@ -8,7 +8,9 @@
 import { getDb, getSetting } from '../core/db';
 import { now, uid } from '../core/util';
 import { tfMs, type Timeframe } from '../../shared/timeframes';
-import { newShadow, stepShadow, type Shadow, type ShadowCosts } from '../../shared/shadow';
+import { newShadow, stepShadow, futuresReturn, type Shadow, type ShadowCosts, type FuturesCosts } from '../../shared/shadow';
+import { perpFor } from '../core/registry';
+import { perps, perpHistory } from '../adapters/krakenfut';
 import { tradeStats } from '../../shared/stats';
 import type { Candle } from '../../shared/types';
 import { EXEC } from './exec-config';
@@ -20,6 +22,50 @@ export const SHADOW_COSTS: ShadowCosts = {
   style: EXEC.orderStyle, makerFee: EXEC.makerFee, takerFee: EXEC.takerFee, slippageBps: DEFAULT_BT.slippageBps,
   borrowPer4h: EXEC.borrowFeePer4h, ttlBars: DEFAULT_BT.limitTtlBars ?? 1,
 };
+/** ASSUMPTION, for comparison only (AXON trades spot): perpetual-futures fees, roughly a low-volume tier on a crypto
+ *  futures venue. Set AXON_FUT_MAKER_FEE / AXON_FUT_TAKER_FEE to your venue's rates. Funding comes from Kraken Futures. */
+export const FUTURES_COSTS: FuturesCosts = { makerFee: Number(process.env.AXON_FUT_MAKER_FEE ?? 0.0002), takerFee: Number(process.env.AXON_FUT_TAKER_FEE ?? 0.0005) };
+
+/** Sum of Kraken Futures' hourly relative funding rates at each hour boundary in (fromT, toT], from the 1-minute samples
+ *  this process has seen (falls back to the latest rate). known=false when there is no funding data for the coin. */
+export function fundingSum(asset: string, fromT: number, toT: number): { sum: number; known: boolean } {
+  const id = perpFor(asset)?.id;
+  const hist = id ? perpHistory.get(id) ?? [] : [];
+  const latest = id ? perps.get(id)?.fundingRelHourly : undefined;
+  if (!hist.length && !Number.isFinite(latest)) return { sum: 0, known: false };
+  let sum = 0;
+  for (let h = Math.floor(fromT / 3_600_000) * 3_600_000 + 3_600_000; h <= toT; h += 3_600_000) {
+    let rate = latest ?? hist.at(-1)!.funding;
+    for (let k = hist.length - 1; k >= 0; k--) if (hist[k].t <= h) { rate = hist[k].funding; break; }
+    sum += rate;
+  }
+  return { sum, known: true };
+}
+
+/** The futures result of a closed shadow, as stored alongside the spot one. */
+function futuresScore(s: Shadow, asset: string) {
+  if (s.status !== 'closed' || s.entryT === null || s.exitT === null) return { retFut: null, rMultFut: null, funding: null };
+  const f = fundingSum(asset, s.entryT, s.exitT);
+  const r = futuresReturn(s, SHADOW_COSTS.style, FUTURES_COSTS, f.sum);
+  return { retFut: r?.ret ?? null, rMultFut: r?.rMult ?? null, funding: f.known ? f.sum : null };
+}
+
+/** Score shadows that closed before futures scoring existed. Their funding is unknown (stored NULL, counted as 0); at
+ *  ~0.001%/hour it is tiny next to fees. Returns how many rows were scored. */
+export function backfillFuturesScores(): number {
+  const db = getDb();
+  const rows = db.query("SELECT * FROM shadow_trades WHERE status='closed' AND ret_fut IS NULL").all() as Row[];
+  const upd = db.query('UPDATE shadow_trades SET ret_fut=?, r_mult_fut=?, funding=NULL WHERE id=?');
+  let n = 0;
+  db.transaction(() => {
+    for (const r of rows) {
+      const fr = futuresReturn(toShadow(r), SHADOW_COSTS.style, FUTURES_COSTS, 0);
+      if (fr) { upd.run(fr.ret, fr.rMult, r.id); n++; }
+    }
+  })();
+  return n;
+}
+
 /** A research or retired strategy goes live only with forward (shadow) and historical (walk-forward) evidence. */
 export const PROMOTION_RULES = { minTrades: 30, minProfitFactor: 1.15, lookbackDays: 21, minResearchAssets: 3 };
 /** The other direction: research evidence can shrink a live strategy's bets. A strategy whose pooled walk-forward loses
@@ -34,7 +80,7 @@ interface Row {
   direction: 'long' | 'short'; signal_t: number; ref: number; stop: number; target: number; max_bars: number; candidate_id: string | null;
   outcome: string | null; blocked_by: string | null; status: string; waited: number; held: number; last_bar_t: number;
   entry_t: number | null; entry: number | null; entry_fee: number; exit_t: number | null; exit: number | null; exit_reason: string | null;
-  ret: number | null; r_mult: number | null;
+  ret: number | null; r_mult: number | null; ret_fut?: number | null; r_mult_fut?: number | null; funding?: number | null;
 }
 
 const toShadow = (r: Row): Shadow => ({
@@ -92,7 +138,7 @@ export function advanceShadows(asset: string, tf: Timeframe, store: Candle[]): n
   if (!rows.length || !store.length) return 0;
   const step = tfMs(tf);
   const upd = db.query(`UPDATE shadow_trades SET status=?, waited=?, held=?, last_bar_t=?, entry_t=?, entry=?, entry_fee=?, exit_t=?, exit=?, exit_reason=?,
-    ret=?, r_mult=?, updated_at=? WHERE id=?`);
+    ret=?, r_mult=?, ret_fut=?, r_mult_fut=?, funding=?, updated_at=? WHERE id=?`);
   let closed = 0;
   for (const r of rows) {
     let s = toShadow(r), last = r.last_bar_t, voided = false;
@@ -105,7 +151,9 @@ export function advanceShadows(asset: string, tf: Timeframe, store: Candle[]): n
     }
     const status = voided ? 'void' : s.status;
     if (status === 'closed') closed++;
-    upd.run(status, s.waited, s.held, last, s.entryT, s.entry, s.entryFee, s.exitT, s.exit, voided ? 'data_gap' : s.exitReason, s.ret, s.rMult, now(), r.id);
+    const fut = status === 'closed' ? futuresScore(s, r.asset) : { retFut: null, rMultFut: null, funding: null };
+    upd.run(status, s.waited, s.held, last, s.entryT, s.entry, s.entryFee, s.exitT, s.exit, voided ? 'data_gap' : s.exitReason, s.ret, s.rMult,
+      fut.retFut, fut.rMultFut, fut.funding, now(), r.id);
   }
   return closed;
 }
@@ -188,15 +236,17 @@ export function shadowStats(days = 7, stages: Map<string, { stage: string; appro
     for (const r of rows) { const k = key(r); if (!k) continue; const g = m.get(k); if (g) g.push(r); else m.set(k, [r]); }
     return m;
   };
-  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...summarize(rs), research: pooledResearch(id) }))
+  // the same trades costed as perpetual futures (comparison only): closed rows, with ret_fut in place of ret
+  const fut = (rs: Row[]) => summarize(rs.map((r) => ({ status: r.status, ret: r.ret_fut ?? null })));
+  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...summarize(rs), futures: fut(rs), research: pooledResearch(id) }))
     .sort((a, b) => b.signals - a.signals);
   const byBlock = [...group((r) => (r.outcome === 'blocked' ? r.blocked_by : r.outcome === 'traded' ? 'traded' : null))].map(([rule, rs]) => ({ rule, ...summarize(rs) }))
     .sort((a, b) => b.signals - a.signals);
   const recent = db.query("SELECT id, ts, strategy_id, instrument, tf, direction, outcome, blocked_by, status, entry, exit, exit_reason, ret, r_mult, exit_t FROM shadow_trades ORDER BY ts DESC LIMIT 40").all();
   const promo = promotionStatus([...stages].map(([id, v]) => ({ id, ...v })));
   return {
-    asOf: now(), days, version: SHADOW_VERSION, costs: SHADOW_COSTS, rules: PROMOTION_RULES, autoApply: getSetting<boolean>('review_auto_apply', false),
-    totals: summarize(rows), blocked: summarize(rows.filter((r) => r.outcome === 'blocked')), traded: summarize(rows.filter((r) => r.outcome === 'traded')),
+    asOf: now(), days, version: SHADOW_VERSION, costs: SHADOW_COSTS, futuresCosts: FUTURES_COSTS, rules: PROMOTION_RULES, autoApply: getSetting<boolean>('review_auto_apply', false),
+    totals: summarize(rows), totalsFutures: fut(rows), blocked: summarize(rows.filter((r) => r.outcome === 'blocked')), traded: summarize(rows.filter((r) => r.outcome === 'traded')),
     byStrategy, byBlock, promotion: promo, recent,
   };
 }

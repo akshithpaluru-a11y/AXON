@@ -96,6 +96,12 @@ const MIGRATIONS: string[] = [
   CREATE INDEX broker_orders_open ON broker_orders(broker, ts) WHERE (status IS NULL OR status NOT IN ('filled','canceled','expired','rejected','replaced','done_for_day','skipped','error'));
   CREATE INDEX backtests_latest ON backtests(strategy_id, kind, instrument, ts);
   `,
+  // 5: each shadow trade also costed as a perpetual future (futures fees, funding instead of borrow), for comparison only
+  `
+  ALTER TABLE shadow_trades ADD COLUMN ret_fut REAL;
+  ALTER TABLE shadow_trades ADD COLUMN r_mult_fut REAL;
+  ALTER TABLE shadow_trades ADD COLUMN funding REAL;
+  `,
 ];
 
 /** Non-terminal broker_orders rows. Identical text to the broker_orders_open index's WHERE, so SQLite uses that index. */

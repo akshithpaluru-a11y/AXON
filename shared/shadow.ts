@@ -67,3 +67,23 @@ export function stepShadow(s: Shadow, b: Candle, c: ShadowCosts): Shadow {
   const risk = Math.abs(entry - x.stop) / entry;
   return { ...x, status: 'closed', exitT: b.t, exit, exitReason: reason, ret, rMult: risk > 0 ? ret / risk : null };
 }
+
+/** Fees for re-costing a shadow as a linear perpetual future (maker for resting limit fills and limit targets). */
+export interface FuturesCosts { makerFee: number; takerFee: number }
+
+/**
+ * The same closed shadow trade, costed as a perpetual future instead of spot: identical fills, exits and maker/taker
+ * roles (the simulation never depends on fees), futures fees, no borrow fee (shorting a perp borrows nothing), and
+ * funding. fundingRelSum is the sum of the venue's hourly relative funding rates at each hour the position was open;
+ * a positive rate is paid by longs and received by shorts. The price path is the spot one, so basis moves are ignored.
+ */
+export function futuresReturn(s: Shadow, style: ShadowCosts['style'], fut: FuturesCosts, fundingRelSum: number): { ret: number; rMult: number | null } | null {
+  if (s.status !== 'closed' || s.entry === null || s.exit === null) return null;
+  const short = s.direction === 'short';
+  const gross = (short ? s.entry - s.exit : s.exit - s.entry) / s.entry;
+  const entryFee = style === 'limit' ? fut.makerFee : fut.takerFee;
+  const exitFee = style === 'limit' && s.exitReason === 'target' ? fut.makerFee : fut.takerFee;
+  const ret = gross - entryFee - (exitFee * s.exit) / s.entry - (short ? -1 : 1) * fundingRelSum;
+  const risk = Math.abs(s.entry - s.stop) / s.entry;
+  return { ret, rMult: risk > 0 ? ret / risk : null };
+}

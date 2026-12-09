@@ -187,7 +187,9 @@ function ShadowPanel() {
   const { data: s } = usePoll<any>('/shadow/stats?days=7', 30_000);
   if (!s) return null;
   const promo = new Map<string, any>((s.promotion ?? []).map((p: any) => [p.id, p]));
-  const t = s.totals, R = s.rules;
+  const t = s.totals, R = s.rules, tf = s.totalsFutures, fc = s.futuresCosts;
+  const futTitle = fc ? `The same shadow trades costed as perpetual futures: ${(fc.makerFee * 100).toFixed(2)}% maker / ${(fc.takerFee * 100).toFixed(2)}% taker, no borrow fee, Kraken hourly funding. Comparison only: AXON trades spot.` : '';
+  const futCell = (x: any) => <td className="r" title={futTitle}>{x?.closed ? <><b className={cls(x.avgRet)}>{pct(x.avgRet)}</b><span className="dim2"> · PF {ok(x.profitFactor) ? num(x.profitFactor, 2) : '—'}</span></> : <span className="dim2">—</span>}</td>;
   const cell = (x: any) => <>
     <td className="r">{x.signals}</td><td className="r">{x.closed}{x.open ? <span className="dim2"> +{x.open}</span> : null}</td>
     <td className="r">{ok(x.winRate) ? pct(x.winRate, 0, false) : '—'}</td>
@@ -196,21 +198,22 @@ function ShadowPanel() {
   return (
     <div className="panel" style={{ flex: 'none' }}>
       <div className="ph"><span className="ttl">Shadow trades · every signal followed as if taken · last {s.days} days</span>
-        <div className="sp dim2">{t.signals} followed · {t.closed} finished · {ok(t.winRate) ? pct(t.winRate, 0, false) : '—'} win · avg {ok(t.avgRet) ? pct(t.avgRet) : '—'}/trade after fees</div></div>
+        <div className="sp dim2">{t.signals} followed · {t.closed} finished · {ok(t.winRate) ? pct(t.winRate, 0, false) : '—'} win · avg {ok(t.avgRet) ? pct(t.avgRet) : '—'}/trade after fees{tf?.closed ? <span title={futTitle}> · at futures fees {pct(tf.avgRet)}/trade</span> : null}</div></div>
       <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 0 }}>
         <table className="t">
-          <thead><tr><th>Strategy</th><th>Status</th><th className="r" title="signals followed">Signals</th><th className="r" title="finished (+ still open)">Done</th><th className="r">Win</th><th className="r" title="average net return per trade, after fees">Avg</th><th className="r">PF</th><th title="walk-forward results pooled across coins, last 14 days">History test</th><th title={`Needs ${R.minTrades}+ shadow trades, profit factor ${R.minProfitFactor}+, positive average, and a positive history test on ${R.minResearchAssets}+ coins`}>To go live</th></tr></thead>
+          <thead><tr><th>Strategy</th><th>Status</th><th className="r" title="signals followed">Signals</th><th className="r" title="finished (+ still open)">Done</th><th className="r">Win</th><th className="r" title="average net return per trade, after fees">Avg</th><th className="r">PF</th><th className="r" title={futTitle}>Futures</th><th title="walk-forward results pooled across coins, last 14 days">History test</th><th title={`Needs ${R.minTrades}+ shadow trades, profit factor ${R.minProfitFactor}+, positive average, and a positive history test on ${R.minResearchAssets}+ coins`}>To go live</th></tr></thead>
           <tbody>{s.byStrategy.map((x: any) => {
             const p = promo.get(x.id);
             return (
               <tr key={x.id}><td><b className="amb">{x.id}</b></td>
                 <td>{x.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s={x.stage === 'retired' ? 'rejected' : 'pending'}>{x.stage}</Badge>}</td>
                 {cell(x)}
+                {futCell(x.futures)}
                 <td className="dim" style={{ fontSize: 10.5 }}>{x.research.assets ? <>PF <b className={(x.research.profitFactor ?? 0) >= 1 ? 'up' : 'dn'}>{num(x.research.profitFactor, 2)}</b> · {x.research.assets} coins</> : 'not yet'}</td>
                 <td style={{ fontSize: 10.5 }}>{x.stage === 'paper' ? <span className="dim2">live</span> : p?.ready ? <Badge s="ok">{s.autoApply ? 'promoting' : 'ready: approve'}</Badge> : <span className="dim">{p?.shadow.closed ?? 0}/{R.minTrades} trades</span>}</td>
               </tr>);
           })}
-          {!s.byStrategy.length && <tr><td colSpan={9} className="dim2">No signals yet. Every strategy is checked on each closed 5m, 15m and 1h bar; rows appear as they fire.</td></tr>}</tbody>
+          {!s.byStrategy.length && <tr><td colSpan={10} className="dim2">No signals yet. Every strategy is checked on each closed 5m, 15m and 1h bar; rows appear as they fire.</td></tr>}</tbody>
         </table>
         <table className="t" style={{ borderLeft: '1px solid var(--line, #1c232c)' }}>
           <thead><tr><th>What the bot did</th><th className="r">Signals</th><th className="r">Done</th><th className="r">Win</th><th className="r">Avg</th><th className="r">PF</th><th>Verdict</th></tr></thead>

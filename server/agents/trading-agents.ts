@@ -14,7 +14,7 @@ import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, RESEARCH_DUTY } from '../trading/research';
-import { openShadow, markShadow, advanceShadows, promotionStatus, pooledResearch } from '../trading/shadow';
+import { openShadow, markShadow, advanceShadows, promotionStatus, pooledResearch, backfillFuturesScores } from '../trading/shadow';
 import { recentNews } from './news';
 import { remember } from './memory';
 import { A08label } from './intel-agents';
@@ -277,6 +277,8 @@ export function startTradingAgents() {
     try { advanceShadows(asset, tf, bars(asset, tf)); } catch (e) { log('error', 'shadow', (e as Error).message); }
     void onBarClose(asset, tf).catch((e) => log('error', 'A09', (e as Error).message));
   });
+  // shadows that closed before futures scoring existed get their futures result once
+  try { const n = backfillFuturesScores(); if (n) log('info', 'shadow', `futures scores backfilled for ${n} closed shadow trades`); } catch (e) { log('error', 'shadow', (e as Error).message); }
   // shadows that were open when AXON stopped catch up on the bars it has now
   for (const a of A03.cfg.assets) for (const tf of ['5m', '15m', '1h'] as const) {
     try { advanceShadows(a, tf, bars(a, tf)); } catch (e) { log('error', 'shadow', (e as Error).message); }
