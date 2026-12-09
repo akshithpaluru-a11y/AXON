@@ -26,10 +26,11 @@ import { Bus, log, now, uid, round } from '../core/util';
 import { instrumentById, primaryId } from '../core/registry';
 import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
-import { EXEC, borrowFee } from './exec-config';
+import { EXEC, borrowFee, ROUND_TRIP_COST, TIME_EXIT } from './exec-config';
+import { afterTimeStop } from '../../shared/timeexit';
 import { sizeMultiplier } from './adaptive';
 import { evidenceSizeCap, fundingSum } from './shadow';
-import { entryTtlMs } from './strategies';
+import { entryTtlMs, strategyBarMs } from './strategies';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
 
 
@@ -442,12 +443,37 @@ class PaperEngine {
       p.mfe = Math.max(p.mfe, move);
       p.mae = Math.min(p.mae, move);
       const restingTarget = [...this.working.values()].some((w) => w.kind === 'target' && w.positionId === p.id);
+      const lockStop: number | undefined = p.meta?.lockStop ?? undefined;
+      const stop = lockStop ?? p.stop;
       let reason: string | null = null;
-      if (short ? px >= p.stop : px <= p.stop) reason = 'stop';
+      if (short ? px >= stop : px <= stop) reason = lockStop !== undefined ? 'profit_lock' : 'stop';
       else if ((short ? px <= p.take_profit : px >= p.take_profit) && !restingTarget) reason = 'target'; // a resting take-profit fills itself
-      else if (now() >= p.time_stop_at) reason = 'time_stop';
+      else if (now() >= p.time_stop_at && now() >= (p.meta?.timeCheckAt ?? 0)) reason = this.timeCheck(p, px, stop);
       if (reason) void this.exit(p.id, reason);
     }
+  }
+
+  /**
+   * The hold time is up. Apply the time-exit rule (shared/timeexit.ts) now, then once per bar of the strategy's own
+   * timeframe, the way the backtester and the shadow tracker apply it at each bar close: a flat or losing position exits;
+   * a winner stays open with its stop ratcheted to lock in part of the gain (meta.lockStop; `stop` stays the initial
+   * risk). Returns 'time_stop' to exit now, or null.
+   */
+  private timeCheck(p: Position, px: number, stop: number): string | null {
+    const hold = Math.max(1, p.time_stop_at - p.opened_at);
+    const v = afterTimeStop(TIME_EXIT, { short: p.side === 'short', entry: p.entry_price, stop, price: px, held: now() - p.opened_at, maxHold: hold,
+      pad: TIME_EXIT.pad ?? ROUND_TRIP_COST });
+    if (v.close) return 'time_stop';
+    const first = p.meta?.lockStop == null && v.stop !== stop;
+    p.meta = { ...(p.meta ?? {}), lockStop: v.stop !== stop ? v.stop : p.meta?.lockStop ?? null, timeCheckAt: now() + strategyBarMs(p.strategy) };
+    getDb().query('UPDATE positions SET meta=? WHERE id=?').run(j(p.meta), p.id);
+    if (first) {
+      const gain = Math.abs(px - p.entry_price) * p.qty;
+      log('info', 'paper', `${p.instrument} ${p.side}: hold time up while winning; kept open with stop moved to ${round(v.stop, 6)} (locks ~$${round(Math.abs(v.stop - p.entry_price) * p.qty, 2)} of $${round(gain, 2)})`);
+      hub.pushIntel({ type: 'signal', severity: 'info', title: `${p.asset} ${p.side} kept open past its timer: profit locked`, assets: [p.asset], source: 'paper-engine', kind: 'computed',
+        body: `In profit when its hold time ran out, so instead of closing it the stop moved to ${round(v.stop, 6)} to lock in part of the gain. It runs on until that stop, the take-profit, or ${TIME_EXIT.cap}x its hold time.` });
+    }
+    return null;
   }
 
   /** Market exit of the whole position. Cancels any resting orders for it first (entry remainder, take-profit). */

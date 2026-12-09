@@ -2,15 +2,18 @@
 //   - limit style: rests at the signal close for `ttlBars` bars and fills only on a trade-through (a touch is not a
 //     fill), at the limit, maker fee; market style: fills at the next bar's open plus slippage, taker fee;
 //   - each bar the stop is checked first (a gap through it exits at the open); the take-profit fills as maker only on a
-//     trade-through and never on the fill bar (limit style); a time stop exits at the close after `maxBars` bars;
+//     trade-through and never on the fill bar (limit style); after `maxBars` bars the time-exit rule (shared/timeexit.ts)
+//     is applied at each close: exit at the close, or keep a winner open with its stop ratcheted (lockStop);
 //   - stops and time stops pay taker fee plus slippage in the adverse direction; shorts pay the modelled borrow fee.
 // Pure (no I/O), so the live tracker and the tests share it. Returns are net, as a fraction of the entry notional.
 import type { Candle } from './types';
+import { afterTimeStop, CLOSE_AT_TIME, type TimeExit } from './timeexit';
 
-export interface ShadowCosts { style: 'limit' | 'market'; makerFee: number; takerFee: number; slippageBps: number; borrowPer4h: number; ttlBars: number }
+export interface ShadowCosts { style: 'limit' | 'market'; makerFee: number; takerFee: number; slippageBps: number; borrowPer4h: number; ttlBars: number; timeExit?: TimeExit }
 
 export interface Shadow {
   direction: 'long' | 'short'; ref: number; stop: number; target: number; maxBars: number;
+  lockStop?: number | null;    // stop ratcheted by the time-exit rule after maxBars; `stop` stays the initial risk
   status: 'pending' | 'open' | 'closed' | 'missed';
   waited: number;              // bars seen while waiting for the limit fill
   entryT: number | null; entry: number | null; entryFee: number;
@@ -50,15 +53,25 @@ export function stepShadow(s: Shadow, b: Candle, c: ShadowCosts): Shadow {
   }
   const entry = x.entry!;
   const adv = (p: number) => (short ? p * (1 + slip) : p * (1 - slip));
+  const locked = x.lockStop != null, stop = x.lockStop ?? x.stop;
+  const te = c.timeExit ?? CLOSE_AT_TIME;
+  /** At the close once maxBars are up: true to exit; otherwise the time-exit rule may ratchet lockStop. */
+  const timeUp = () => {
+    const v = afterTimeStop(te, { short, entry, stop, price: b.c, held: x.held, maxHold: x.maxBars,
+      pad: te.pad ?? c.makerFee + c.takerFee + (2 * c.slippageBps) / 1e4 });
+    if (v.close) return true;
+    if (v.stop !== stop) x.lockStop = v.stop;
+    return false;
+  };
   let exit: number | null = null, reason = '', exitFee = c.takerFee;
-  if (short ? b.o >= x.stop : b.o <= x.stop) { exit = adv(b.o); reason = 'stop_gap'; }
-  else if (short ? b.h >= x.stop : b.l <= x.stop) { exit = adv(x.stop); reason = 'stop'; }
+  if (short ? b.o >= stop : b.o <= stop) { exit = adv(b.o); reason = locked ? 'profit_lock' : 'stop_gap'; }
+  else if (short ? b.h >= stop : b.l <= stop) { exit = adv(stop); reason = locked ? 'profit_lock' : 'stop'; }
   else if (c.style === 'limit') {
     if (!filledThisBar && (short ? b.l < x.target : b.h > x.target)) { exit = x.target; reason = 'target'; exitFee = c.makerFee; }
-    else if (x.held >= x.maxBars) { exit = adv(b.c); reason = 'time_stop'; }
+    else if (timeUp()) { exit = adv(b.c); reason = 'time_stop'; }
   }
   else if (short ? b.l <= x.target : b.h >= x.target) { exit = adv(x.target); reason = 'target'; }
-  else if (x.held >= x.maxBars) { exit = adv(b.c); reason = 'time_stop'; }
+  else if (timeUp()) { exit = adv(b.c); reason = 'time_stop'; }
   if (exit === null) return x;
   const gross = (short ? entry - exit : exit - entry) / entry;
   const fees = x.entryFee + (exitFee * exit) / entry;

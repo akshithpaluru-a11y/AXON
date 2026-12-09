@@ -71,7 +71,7 @@ describe('shadow matches the backtester', () => {
         evaluate: (w: Candle[]) => (w.at(-1)!.t === bs[at].t ? sig : null) } as unknown as StrategyDef;
       const cfg = { ...DEFAULT_BT, orderStyle: style, makerFeeRate: 0.0015, feeRate: 0.0025, slippageBps: 3, limitTtlBars: 1 };
       const bt = backtest(bs, strat, {}, cfg);
-      const sh = run(sig, bs.slice(at + 1), { ...LIMIT, style, borrowPer4h: EXEC.borrowFeePer4h }); // the backtester charges the venue's borrow
+      const sh = run(sig, bs.slice(at + 1), { ...LIMIT, style, borrowPer4h: EXEC.borrowFeePer4h, timeExit: cfg.timeExit }); // the backtester charges the venue's borrow
       if (!bt.trades.length) { expect(sh.status).toBe('missed'); return; }
       const tr = bt.trades[0];
       expect(sh.status).toBe('closed');

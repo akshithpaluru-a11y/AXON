@@ -433,6 +433,11 @@ for (const s of STRATEGIES) {
 export const strategyById = new Map(STRATEGIES.map((s) => [s.id, s]));
 void L;
 
+/** Bar length of a strategy's own timeframe (5m when the strategy is unknown). */
+export function strategyBarMs(strategyId: string | null | undefined): number {
+  return tfMs(strategyById.get(String(strategyId ?? '').split('@')[0])?.tf ?? '5m');
+}
+
 /** How long a resting limit entry for this strategy may wait. 5m strategies use the policy TTL (120 s by default);
  *  15m and 1h strategies wait one bar of their own timeframe, which is what the backtest's limitTtlBars = 1 models. */
 export function entryTtlMs(strategyId: string | null | undefined, policyTtlMs: number): number {

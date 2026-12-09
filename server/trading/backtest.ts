@@ -15,17 +15,21 @@
 import type { Candle } from '../../shared/types';
 import { tradeStats, maxDrawdown, sharpe, sortino, bootstrapFinalReturn, simpleReturns } from '../../shared/stats';
 import { IndCtx, type StrategyDef, type StrategySignal } from './strategies';
-import { EXEC, borrowFee, SLIPPAGE_BPS } from './exec-config';
+import { EXEC, borrowFee, SLIPPAGE_BPS, TIME_EXIT } from './exec-config';
+import { afterTimeStop, CLOSE_AT_TIME, type TimeExit } from '../../shared/timeexit';
+export type { TimeExit };
 
 export const WINDOW = 300; // identical trailing window used live (orchestrator) and in research
 
 export interface BtConfig {
   feeRate: number; slippageBps: number; riskPct: number; maxPositionPct: number; startEquity: number;
   orderStyle?: 'market' | 'limit'; makerFeeRate?: number; limitTtlBars?: number;
+  /** What happens once a trade has been open maxBars bars (shared/timeexit.ts). Absent: close at market. */
+  timeExit?: TimeExit;
 }
 // limitTtlBars 1: the live entry lives 120 s, shorter than one 5m bar, so it gets at most the next bar.
 export const DEFAULT_BT: BtConfig = { feeRate: EXEC.takerFee, slippageBps: SLIPPAGE_BPS, riskPct: 0.005, maxPositionPct: 0.15, startEquity: 100_000,
-  orderStyle: EXEC.orderStyle, makerFeeRate: EXEC.makerFee, limitTtlBars: 1 };
+  orderStyle: EXEC.orderStyle, makerFeeRate: EXEC.makerFee, limitTtlBars: 1, timeExit: TIME_EXIT };
 
 export interface BtTrade { entryT: number; exitT: number; entry: number; exit: number; qty: number; pnl: number; ret: number; reason: string; fees: number; side?: 'long' | 'short' }
 export interface BtResult {
@@ -50,7 +54,16 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
   const makerFee = cfg.makerFeeRate ?? cfg.feeRate;
   const ttl = Math.max(1, cfg.limitTtlBars ?? 1);
   let cash = cfg.startEquity;
-  type Pos = { qty: number; entry: number; stop: number; target: number; entryIdx: number; maxBars: number; fees: number; entryT: number; short: boolean };
+  type Pos = { qty: number; entry: number; stop: number; target: number; entryIdx: number; maxBars: number; fees: number; entryT: number; short: boolean; locked?: boolean };
+  const te: TimeExit = cfg.timeExit ?? CLOSE_AT_TIME;
+  const pad = te.pad ?? makerFee + cfg.feeRate + (2 * cfg.slippageBps) / 1e4; // maker in, taker out, slippage both ways
+  /** Checked at the close of each bar once the hold time is up: true to exit now; otherwise the stop may ratchet. */
+  const timeUp = (p: Pos, i: number, close: number): boolean => {
+    const v = afterTimeStop(te, { short: p.short, entry: p.entry, stop: p.stop, price: close, held: i - p.entryIdx, maxHold: p.maxBars, pad });
+    if (v.close) return true;
+    if (v.stop !== p.stop) { p.stop = v.stop; p.locked = true; }
+    return false;
+  };
   let pos = null as Pos | null; // assigned inside open(), so keep TS from narrowing it to null
   let pending: (NonNullable<ReturnType<StrategyDef['evaluate']>> & { limit: number; expiresIdx: number }) | null = null;
   const slip = cfg.slippageBps / 1e4;
@@ -90,14 +103,14 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
       const adv = (x: number) => (p.short ? x * (1 + slip) : x * (1 - slip));
       const hitStopOpen = p.short ? b.o >= p.stop : b.o <= p.stop;
       const hitStop = p.short ? b.h >= p.stop : b.l <= p.stop;
-      if (hitStopOpen) { exit = adv(b.o); reason = 'stop_gap'; }
-      else if (hitStop) { exit = adv(p.stop); reason = 'stop'; }
+      if (hitStopOpen) { exit = adv(b.o); reason = p.locked ? 'profit_lock' : 'stop_gap'; }
+      else if (hitStop) { exit = adv(p.stop); reason = p.locked ? 'profit_lock' : 'stop'; }
       else if (limitStyle) {
         if (!filledThisBar && (p.short ? b.l < p.target : b.h > p.target)) { exit = p.target; reason = 'target'; exitFee = makerFee; }
-        else if (i - p.entryIdx >= p.maxBars) { exit = adv(b.c); reason = 'time_stop'; }
+        else if (timeUp(p, i, b.c)) { exit = adv(b.c); reason = 'time_stop'; }
       }
       else if (p.short ? b.l <= p.target : b.h >= p.target) { exit = adv(p.target); reason = 'target'; }
-      else if (i - p.entryIdx >= p.maxBars) { exit = adv(b.c); reason = 'time_stop'; }
+      else if (timeUp(p, i, b.c)) { exit = adv(b.c); reason = 'time_stop'; }
       if (exit !== null) {
         trades.push(close(p, exit, p.qty * exit * exitFee, b.t, reason));
         pos = null;

@@ -22,7 +22,7 @@ const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
   { k: '03', t: 'Score ≥ 60', d: 'Orchestrator scores each signal on regime fit, volume, spread and volatility. Below 60 → rejected, reason logged.', c: '#ff8f1f', page: 'ALPHA' },
   { k: '04', t: 'Risk gate', d: '20+ deterministic checks: kill switch, drawdown, daily loss, exposure, spread, slippage, cost vs target. One fail = no trade.', c: '#ff4d61', page: 'RISK' },
   { k: '05', t: 'BUY or SHORT (paper)', d: 'Sized so hitting the stop loses {risk} of equity. A short sells first and buys back later. Costed as a perpetual future by default: futures fees, and open positions pay or earn hourly funding (on spot, a short pays a modelled borrow fee instead). Fills against the real order book with real fees.', c: '#19d68e', page: 'EXEC' },
-  { k: '06', t: 'SELL or COVER', d: 'Closes on take-profit, stop-loss or the time limit, or when you close it. A long closes with a SELL, a short with a COVER (buy back).', c: '#19d68e', page: 'BOT' },
+  { k: '06', t: 'SELL or COVER', d: 'Closes on take-profit, stop-loss or the time limit, or when you close it. At the time limit a flat or losing trade closes; a winning one stays open with its stop raised to lock in half the gain. A long closes with a SELL, a short with a COVER (buy back).', c: '#19d68e', page: 'BOT' },
   { k: '07', t: 'Review', d: 'After every sell the strategy is re-scored: KEEP, IMPROVE (new parameters) or RETIRE.', c: '#a68bff', page: 'BOT' },
 ];
 

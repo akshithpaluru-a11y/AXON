@@ -14,7 +14,13 @@ const dur = (ms: number | null | undefined) => {
   const m = ms / 60_000;
   return m < 60 ? `${m.toFixed(0)}m` : m < 1440 ? `${(m / 60).toFixed(1)}h` : `${(m / 1440).toFixed(1)}d`;
 };
-const REASON: Record<string, string> = { target: 'take-profit hit', stop: 'stop-loss hit', time_stop: 'time limit', operator_close: 'closed by you', flatten: 'flatten-all', kill: 'kill switch' };
+const REASON: Record<string, string> = { target: 'take-profit hit', stop: 'stop-loss hit', profit_lock: 'locked profit (stop raised)', time_stop: 'time limit (flat or losing)', operator_close: 'closed by you', flatten: 'flatten-all', kill: 'kill switch' };
+/** Time-limit cell: the countdown, or once it ran out with the position winning, that the stop now locks in profit. */
+const timeCell = (p: any) => {
+  if (!p.time_stop_at) return '—';
+  if (p.meta?.lockStop != null) return <span className="up" title="It was in profit when its time ran out, so it stays open with the stop raised to lock in half the gain. It closes at that stop, the take-profit, or 3x its hold time.">past limit · profit locked</span>;
+  return <span title="When this runs out: a flat or losing trade closes; a winning one stays open with its stop raised to lock in half the gain.">{dur(Math.max(0, p.time_stop_at - Date.now()))} left</span>;
+};
 const VERDICT: Record<string, { s: string; label: string }> = { keep: { s: 'idle', label: 'KEEP' }, improve: { s: 'running', label: 'IMPROVE' }, retire: { s: 'rejected', label: 'RETIRED' } };
 
 /** Faint area sparkline drawn behind a KPI (real series only). */
@@ -95,7 +101,7 @@ export function BotPage() {
             <tbody>{d.open.map((p: any) => (
               <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => { select(p.instrument); goto('CHART'); }}>
                 <td><b className="amb">{p.asset}</b> <span className={`b ${legs(p.side).inCls}`} style={{ fontSize: 9 }}>{p.side === 'short' ? 'SHORT' : 'LONG'}</span></td><td className="dim">{p.strategy}</td><td>{dUtc(p.opened_at)}</td><td className="r">{qty(p.qty)}</td><td className="r">{px(p.entry_price)}</td><td className="r" style={{ color: '#fff' }}>{px(p.mark)}</td>
-                <td className="r"><span className="hc" style={heat(p.uret, 0.02)}>{pct(p.uret)}</span></td><td className={`r ${cls(p.upnl)}`}>{usd(p.upnl)}</td><td className="r dn">{px(p.stop)}</td><td className="r up">{px(p.take_profit)}</td><td className="dim">{p.time_stop_at ? `${dur(Math.max(0, p.time_stop_at - Date.now()))} left` : '—'}</td>
+                <td className="r"><span className="hc" style={heat(p.uret, 0.02)}>{pct(p.uret)}</span></td><td className={`r ${cls(p.upnl)}`}>{usd(p.upnl)}</td><td className={`r ${p.meta?.lockStop != null ? 'up' : 'dn'}`} title={p.meta?.lockStop != null ? `raised from ${px(p.stop)} to lock in profit` : undefined}>{px(p.meta?.lockStop ?? p.stop)}{p.meta?.lockStop != null ? ' ▲' : ''}</td><td className="r up">{px(p.take_profit)}</td><td className="dim">{timeCell(p)}</td>
               </tr>))}</tbody></table>
         </div>
       )}

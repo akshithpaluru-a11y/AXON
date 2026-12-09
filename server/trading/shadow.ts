@@ -13,7 +13,7 @@ import { perpFor } from '../core/registry';
 import { perps, perpHistory } from '../adapters/krakenfut';
 import { tradeStats } from '../../shared/stats';
 import type { Candle } from '../../shared/types';
-import { EXEC, VENUE, VENUE_FEES } from './exec-config';
+import { EXEC, TIME_EXIT, VENUE, VENUE_FEES } from './exec-config';
 import { DEFAULT_BT } from './backtest';
 import type { StrategySignal } from './strategies';
 
@@ -25,7 +25,7 @@ const SPOT_FEES = VENUE === 'spot' ? EXEC : VENUE_FEES.spot;
 /** Spot costing of a shadow (also the fill rules both costings share). */
 export const SHADOW_COSTS: ShadowCosts = {
   style: EXEC.orderStyle, makerFee: SPOT_FEES.makerFee, takerFee: SPOT_FEES.takerFee, slippageBps: DEFAULT_BT.slippageBps,
-  borrowPer4h: SPOT_FEES.borrowFeePer4h, ttlBars: DEFAULT_BT.limitTtlBars ?? 1,
+  borrowPer4h: SPOT_FEES.borrowFeePer4h, ttlBars: DEFAULT_BT.limitTtlBars ?? 1, timeExit: TIME_EXIT,
 };
 /** Perpetual-futures costing: AXON's own fees when it trades futures; otherwise AXON_FUT_MAKER_FEE / AXON_FUT_TAKER_FEE
  *  or the futures preset. Funding comes from Kraken Futures. */
@@ -97,11 +97,11 @@ interface Row {
   direction: 'long' | 'short'; signal_t: number; ref: number; stop: number; target: number; max_bars: number; candidate_id: string | null;
   outcome: string | null; blocked_by: string | null; status: string; waited: number; held: number; last_bar_t: number;
   entry_t: number | null; entry: number | null; entry_fee: number; exit_t: number | null; exit: number | null; exit_reason: string | null;
-  ret: number | null; r_mult: number | null; ret_fut?: number | null; r_mult_fut?: number | null; funding?: number | null;
+  ret: number | null; r_mult: number | null; ret_fut?: number | null; r_mult_fut?: number | null; funding?: number | null; lock_stop?: number | null;
 }
 
 const toShadow = (r: Row): Shadow => ({
-  direction: r.direction, ref: r.ref, stop: r.stop, target: r.target, maxBars: r.max_bars, status: r.status as Shadow['status'],
+  direction: r.direction, ref: r.ref, stop: r.stop, target: r.target, maxBars: r.max_bars, lockStop: r.lock_stop ?? null, status: r.status as Shadow['status'],
   waited: r.waited, entryT: r.entry_t, entry: r.entry, entryFee: r.entry_fee ?? 0, held: r.held, exitT: r.exit_t, exit: r.exit,
   exitReason: r.exit_reason, ret: r.ret, rMult: r.r_mult,
 });
@@ -155,7 +155,7 @@ export function advanceShadows(asset: string, tf: Timeframe, store: Candle[]): n
   if (!rows.length || !store.length) return 0;
   const step = tfMs(tf);
   const upd = db.query(`UPDATE shadow_trades SET status=?, waited=?, held=?, last_bar_t=?, entry_t=?, entry=?, entry_fee=?, exit_t=?, exit=?, exit_reason=?,
-    ret=?, r_mult=?, ret_fut=?, r_mult_fut=?, funding=?, updated_at=? WHERE id=?`);
+    ret=?, r_mult=?, ret_fut=?, r_mult_fut=?, funding=?, lock_stop=?, updated_at=? WHERE id=?`);
   let closed = 0;
   for (const r of rows) {
     let s = toShadow(r), last = r.last_bar_t, voided = false;
@@ -170,7 +170,7 @@ export function advanceShadows(asset: string, tf: Timeframe, store: Candle[]): n
     if (status === 'closed') closed++;
     const fut = status === 'closed' ? futuresScore(s, r.asset) : { retFut: null, rMultFut: null, funding: null };
     upd.run(status, s.waited, s.held, last, s.entryT, s.entry, s.entryFee, s.exitT, s.exit, voided ? 'data_gap' : s.exitReason, s.ret, s.rMult,
-      fut.retFut, fut.rMultFut, fut.funding, now(), r.id);
+      fut.retFut, fut.rMultFut, fut.funding, s.lockStop ?? null, now(), r.id);
   }
   return closed;
 }

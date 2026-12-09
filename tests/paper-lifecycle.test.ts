@@ -84,15 +84,38 @@ describe('paper trade lifecycle', () => {
     expect(p.realized_pnl).toBeLessThan(0);
   });
 
-  test('time stop closes a position that reaches neither stop nor target', async () => {
+  test('time stop closes a flat or losing position that reaches neither stop nor target', async () => {
     const id = 'coinbase:LIFEC-USD';
     setBook(id, 99.99, 100.01);
     const { orderId } = await paper.submitEntry(req(id, { timeStopAt: Date.now() + 400 }));
     expect(posOf(orderId).status).toBe('open');
     await Bun.sleep(300);
-    setBook(id, 100.2, 100.22);
+    setBook(id, 99.9, 99.92);
     const p = await untilClosed(orderId);
     expect(p.exit_reason).toBe('time_stop');
+  });
+
+  test('a winner at its time stop stays open with the stop raised to lock in half the gain, then exits there in profit', async () => {
+    const id = 'coinbase:LIFEG-USD';
+    setBook(id, 99.99, 100.01);
+    // the fill lands ~250 ms after submission, so the hold time is ~750 ms and the 3x hard cap ~2.25 s after the fill
+    const { orderId } = await paper.submitEntry(req(id, { timeStopAt: Date.now() + 1000 }));
+    const entry = (paper.order(orderId) as any).avg_price as number;
+    await Bun.sleep(850);
+    setBook(id, 103, 103.02); // +3% at the bid: past the timer and well in profit
+    paper.monitor();
+    await Bun.sleep(PAPER_CONFIG.latencyMs + 80);
+    let p = posOf(orderId);
+    expect(p.status).toBe('open');
+    const meta = JSON.parse(p.meta);
+    expect(meta.lockStop).toBeCloseTo(entry + 0.5 * (103 - entry), 9);
+    expect(p.stop).toBe(98); // the initial stop (the trade's risk) is kept as it was
+    paper.monitor(); // the next check waits a bar of the strategy's timeframe: the lock does not move tick by tick
+    expect(JSON.parse(posOf(orderId).meta).lockStop).toBeCloseTo(meta.lockStop, 9);
+    setBook(id, 101, 101.02); // falls back through the locked stop
+    p = await untilClosed(orderId);
+    expect(p.exit_reason).toBe('profit_lock');
+    expect(p.realized_pnl).toBeGreaterThan(0);
   });
 
   test('an exit blocked by a stale book is retried and completes once the book is fresh', async () => {
@@ -163,7 +186,7 @@ describe('paper trade lifecycle', () => {
   test('ledger reconciles: cash = start + realized P&L, and realized = sum of closed positions', () => {
     expect(paper.positions.size).toBe(0);
     const closed = getDb().query("SELECT SUM(realized_pnl) AS s, COUNT(*) AS n FROM positions WHERE status='closed'").get() as any;
-    expect(closed.n).toBe(7);
+    expect(closed.n).toBe(8);
     expect(paper.realized).toBeCloseTo(closed.s, 6);
     expect(paper.cash).toBeCloseTo(START + closed.s, 6);
   });

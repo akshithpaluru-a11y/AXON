@@ -102,6 +102,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE shadow_trades ADD COLUMN r_mult_fut REAL;
   ALTER TABLE shadow_trades ADD COLUMN funding REAL;
   `,
+  // 6: the stop a shadow trade kept open past its hold time has ratcheted to (shared/timeexit.ts); stop stays the initial risk
+  `
+  ALTER TABLE shadow_trades ADD COLUMN lock_stop REAL;
+  `,
 ];
 
 /** Non-terminal broker_orders rows. Identical text to the broker_orders_open index's WHERE, so SQLite uses that index. */
