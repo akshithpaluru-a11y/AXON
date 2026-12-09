@@ -33,7 +33,7 @@ get('/bot/summary', () => {
   });
   const open = [...paper.positions.values()].map((p: any) => {
     const mark = paper.markPrice(p.instrument, p.side);
-    const upnl = mark != null ? (p.side === 'short' ? p.entry_price - mark : mark - p.entry_price) * p.qty - paper.accruedBorrow(p) : null;
+    const upnl = mark != null ? (p.side === 'short' ? p.entry_price - mark : mark - p.entry_price) * p.qty - paper.accruedCarry(p) : null;
     return { ...p, mark, upnl, uret: upnl != null ? upnl / (p.entry_price * p.qty) : null };
   });
   const eqRows = db.query(`SELECT ts, equity FROM equity_snapshots WHERE mode='paper' ORDER BY ts`).all() as { ts: number; equity: number }[];
@@ -138,7 +138,7 @@ get('/bot/trade/:id', (_r, p) => {
   const notional = (entry?.avg_price ?? pos.entry_price) * (entry?.filled_qty ?? pos.qty);
   return {
     id: pos.id, asset: pos.asset, instrument: pos.instrument, strategy: pos.strategy, strategyName: sname(pos.strategy), status: pos.status, side: pos.side ?? 'long',
-    borrowFee: pj<any>(pos.meta, {})?.borrowFee ?? null,
+    borrowFee: pj<any>(pos.meta, {})?.borrowFee ?? null, funding: pj<any>(pos.meta, {})?.funding ?? null,
     opened: pos.opened_at, closed: pos.closed_at, qty: pos.qty, entry: pos.entry_price, exit: pos.exit_price, stop: pos.stop, target: pos.take_profit, timeStopAt: pos.time_stop_at,
     pnl: pos.realized_pnl, fees: pos.fees, ret: pos.status === 'closed' && notional > 0 ? pos.realized_pnl / notional : null, mfe: pos.mfe, mae: pos.mae, exitReason: pos.exit_reason,
     why: {

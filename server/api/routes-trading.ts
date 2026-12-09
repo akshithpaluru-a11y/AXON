@@ -4,6 +4,7 @@ import { agents } from '../agents/runtime';
 import { paper, PAPER_CONFIG } from '../trading/paper';
 import { DEFAULT_POLICY } from '../trading/risk';
 import { DEFAULT_BT, type BtConfig } from '../trading/backtest';
+import { EXEC } from '../trading/exec-config';
 import { listStrategies, setStrategyStage, listProposals, decideProposal, runResearch, saveBacktest, researchStats } from '../trading/research';
 import { strategyById, STRATEGIES } from '../trading/strategies';
 import { SCORING_RULES, SCORING_VERSION, SCORE_THRESHOLD } from '../agents/trading-agents';
@@ -26,7 +27,7 @@ get('/system', () => ({
   live: { available: false, reason: "Live trading is not implemented in this build. No code path places real orders. The only credentials accepted are optional Alpaca PAPER keys, used solely against Alpaca's paper endpoint." },
   alpaca: { state: alpacaMirror.state, reason: alpacaMirror.reason },
   llm: llmStatus(), llmUsage, http: httpStats, krakenBook: krakenStats, bars: barStats, research: researchStats,
-  paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, makerFee: PAPER_CONFIG.makerFee, feeNote: 'assumptions; override with AXON_TAKER_FEE / AXON_MAKER_FEE', latencyMs: PAPER_CONFIG.latencyMs, orderStyle: PAPER_CONFIG.orderStyle,
+  paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, makerFee: PAPER_CONFIG.makerFee, venue: EXEC.venue, borrowFeePer4h: EXEC.borrowFeePer4h, funding: EXEC.funding, feeNote: `assumed ${EXEC.venue} fees (AXON_VENUE=futures|spot); override with AXON_TAKER_FEE / AXON_MAKER_FEE`, latencyMs: PAPER_CONFIG.latencyMs, orderStyle: PAPER_CONFIG.orderStyle,
     fillModel: PAPER_CONFIG.orderStyle === 'limit' ? 'post-only limit entries rest at the live best bid and fill only from real trades (queue model); stops and time stops walk the live L2 book' : 'market orders walk the live Coinbase L2 book after simulated latency' },
 }));
 get('/logs', (_r, _p, url) => ({ lines: recentLogs(qn(url, 'n', 300, 1, 2000)) }));

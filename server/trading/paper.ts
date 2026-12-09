@@ -15,8 +15,10 @@
 //  - trades with unknown aggressor side never consume queue; if our price level was not visible when we joined,
 //    only trade-throughs and crosses fill us.
 // Shorts (paper only): a short entry sells first and a buy closes it. Cash rises by the sale proceeds at entry and
-// falls by the buy-back cost at exit; equity counts the open short as a liability marked at the best ASK. A modelled
-// borrow fee (exec-config.ts) is charged at close: one period at open plus one per 4 h held.
+// falls by the buy-back cost at exit; equity counts the open short as a liability marked at the best ASK.
+// Carrying costs (exec-config.ts), charged at close and counted in unrealized P&L while open: on futures, funding at
+// each hour boundary the position spans (a positive rate is paid by longs, received by shorts); on spot, a short's
+// modelled borrow fee, one period at open plus one per 4 h held.
 // LIVE TRADING IS NOT IMPLEMENTED IN THIS BUILD: there is no code path that sends orders to an exchange.
 import type { Mode, Trade } from '../../shared/types';
 import { getDb, audit, getSetting, setSetting, j, pj } from '../core/db';
@@ -26,7 +28,7 @@ import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
 import { EXEC, borrowFee } from './exec-config';
 import { sizeMultiplier } from './adaptive';
-import { evidenceSizeCap } from './shadow';
+import { evidenceSizeCap, fundingSum } from './shadow';
 import { entryTtlMs } from './strategies';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
 
@@ -141,18 +143,22 @@ class PaperEngine {
     return hub.tickers.get(instrumentId)?.last ?? null;
   }
 
-  /** Borrow fee a short has run up so far (charged when it closes). 0 for longs. */
-  accruedBorrow(p: Position, qty = p.qty) { return p.side === 'short' ? borrowFee(p.entry_price * qty, now() - p.opened_at) : 0; }
+  /** Carrying cost a position has run up so far (charged when it closes; negative = a credit). Futures: funding on the
+   *  entry notional. Spot: a short's modelled borrow fee, 0 for longs. */
+  accruedCarry(p: Position, qty = p.qty) {
+    if (EXEC.funding) return (p.side === 'short' ? -1 : 1) * fundingSum(p.asset, p.opened_at, now()).sum * p.entry_price * qty;
+    return p.side === 'short' ? borrowFee(p.entry_price * qty, now() - p.opened_at) : 0;
+  }
 
   equity() {
     let unreal = 0, exposure = 0, value = 0;
     for (const p of this.positions.values()) {
       const m = this.markPrice(p.instrument, p.side) ?? p.entry_price;
       const dir = p.side === 'short' ? -1 : 1;
-      const borrow = this.accruedBorrow(p);
-      unreal += dir * (m - p.entry_price) * p.qty - borrow;
+      const carry = this.accruedCarry(p);
+      unreal += dir * (m - p.entry_price) * p.qty - carry;
       exposure += m * p.qty; // gross: longs and shorts both count
-      value += dir * m * p.qty - borrow;
+      value += dir * m * p.qty - carry;
     }
     return { equity: this.cash + value, cash: this.cash, unrealized: unreal, exposure, realized: this.realized };
   }
@@ -394,16 +400,17 @@ class PaperEngine {
     const db = getDb();
     const entryFeeShare = p.fees * Math.min(1, qty / p.qty); // p.fees = entry fee not yet allocated to an exit
     const short = p.side === 'short';
-    const borrow = this.accruedBorrow(p, Math.min(qty, p.qty)); // shorts: modelled borrow fee on the part closed
-    const pnl = (short ? p.entry_price - price : price - p.entry_price) * qty - fee - entryFeeShare - borrow;
-    this.cash += short ? -(price * qty + fee) - borrow : price * qty - fee; // a short buys the coin back
+    const carry = this.accruedCarry(p, Math.min(qty, p.qty)); // funding or borrow on the part closed
+    const pnl = (short ? p.entry_price - price : price - p.entry_price) * qty - fee - entryFeeShare - carry;
+    this.cash += (short ? -(price * qty + fee) : price * qty - fee) - carry; // a short buys the coin back
     this.realized += pnl;
-    if (borrow > 0) p.meta = { ...(p.meta ?? {}), borrowFee: (p.meta?.borrowFee ?? 0) + borrow };
+    const carryKey = EXEC.funding ? 'funding' : 'borrowFee';
+    if (carry !== 0) p.meta = { ...(p.meta ?? {}), [carryKey]: (p.meta?.[carryKey] ?? 0) + carry };
     if (qty >= p.qty * 0.999) {
       const tot = db.query(`SELECT SUM(f.fee) AS fees, SUM(CASE WHEN o.intent='exit' THEN f.price*f.qty END) / SUM(CASE WHEN o.intent='exit' THEN f.qty END) AS exitAvg
         FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.position_id=?`).get(p.id) as { fees: number; exitAvg: number };
       db.query(`UPDATE positions SET status='closed', closed_at=?, exit_price=?, realized_pnl=COALESCE(realized_pnl,0)+?, fees=?, exit_order_id=?, exit_reason=?, mfe=?, mae=?, meta=? WHERE id=?`)
-        .run(now(), tot.exitAvg, pnl, tot.fees + (p.meta?.borrowFee ?? 0), orderId, reason, p.mfe, p.mae, j(p.meta ?? null), p.id);
+        .run(now(), tot.exitAvg, pnl, tot.fees + (p.meta?.borrowFee ?? 0) + (p.meta?.funding ?? 0), orderId, reason, p.mfe, p.mae, j(p.meta ?? null), p.id);
       this.positions.delete(p.id);
       this.lastExitAt.set(p.instrument, now());
       for (const w of [...this.working.values()]) if (w.positionId === p.id) this.cancelWorking(w, `position closed (${reason})`);

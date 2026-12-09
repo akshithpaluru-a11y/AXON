@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import type { Candle } from '../shared/types';
 import { newShadow, stepShadow, type ShadowCosts } from '../shared/shadow';
 import { backtest, DEFAULT_BT } from '../server/trading/backtest';
+import { EXEC } from '../server/trading/exec-config';
 import type { StrategyDef } from '../server/trading/strategies';
 import { openDb, getDb, j } from '../server/core/db';
 import { openShadow, markShadow, classifyCandidate, advanceShadows, shadowStats, promotionStatus, PROMOTION_RULES } from '../server/trading/shadow';
@@ -70,7 +71,7 @@ describe('shadow matches the backtester', () => {
         evaluate: (w: Candle[]) => (w.at(-1)!.t === bs[at].t ? sig : null) } as unknown as StrategyDef;
       const cfg = { ...DEFAULT_BT, orderStyle: style, makerFeeRate: 0.0015, feeRate: 0.0025, slippageBps: 3, limitTtlBars: 1 };
       const bt = backtest(bs, strat, {}, cfg);
-      const sh = run(sig, bs.slice(at + 1), { ...LIMIT, style });
+      const sh = run(sig, bs.slice(at + 1), { ...LIMIT, style, borrowPer4h: EXEC.borrowFeePer4h }); // the backtester charges the venue's borrow
       if (!bt.trades.length) { expect(sh.status).toBe('missed'); return; }
       const tr = bt.trades[0];
       expect(sh.status).toBe('closed');
@@ -133,9 +134,9 @@ describe('shadow tracker (database)', () => {
 
   test('promotion needs enough profitable shadow trades AND a positive cross-coin history test', () => {
     const db = getDb();
-    const ins = db.query("INSERT INTO shadow_trades (id, ts, strategy_id, stage, status, ret) VALUES (?,?,?,?,?,?)");
+    const ins = db.query("INSERT INTO shadow_trades (id, ts, strategy_id, stage, status, ret, ret_fut) VALUES (?,?,?,?,?,?,?)");
     const t = Date.now();
-    for (let k = 0; k < PROMOTION_RULES.minTrades; k++) ins.run(`p${k}`, t, 'cand', 'research', 'closed', k % 3 === 0 ? -0.004 : 0.006);
+    for (let k = 0; k < PROMOTION_RULES.minTrades; k++) { const r = k % 3 === 0 ? -0.004 : 0.006; ins.run(`p${k}`, t, 'cand', 'research', 'closed', r, r); }
     const before = promotionStatus([{ id: 'cand', stage: 'research', approved_at: t - 1000 }])[0];
     expect(before.shadow.closed).toBe(PROMOTION_RULES.minTrades);
     expect(before.ready).toBe(false); // no history test yet

@@ -2,7 +2,7 @@
 // together. Both came out of the Dec 8 review: fees were about 1R per trade, and four correlated longs stopped out together.
 import { describe, expect, test } from 'bun:test';
 import { applyCostFloor, STRATEGIES, type StrategySignal } from '../server/trading/strategies';
-import { ROUND_TRIP_COST, STOP_COST_MULT } from '../server/trading/exec-config';
+import { ROUND_TRIP_COST, STOP_COST_MULT, EXEC, VENUE_FEES } from '../server/trading/exec-config';
 import { evaluateRisk, DEFAULT_POLICY, type OrderIntent, type RiskState } from '../server/trading/risk';
 
 const sig = (o: Partial<StrategySignal> = {}): StrategySignal => ({
@@ -12,7 +12,10 @@ const sig = (o: Partial<StrategySignal> = {}): StrategySignal => ({
 describe('cost floor on stops', () => {
   test('the default floor is 4 round-trip costs, and a round trip costs maker + taker + slippage both ways', () => {
     expect(STOP_COST_MULT).toBe(4);
-    expect(ROUND_TRIP_COST).toBeCloseTo(0.0015 + 0.0025 + 0.0006, 12);
+    expect(EXEC.venue).toBe('futures'); // the default venue
+    expect(ROUND_TRIP_COST).toBeCloseTo(0.0002 + 0.0005 + 0.0006, 12); // so no stop sits closer than 0.52%
+    const spot = VENUE_FEES.spot;
+    expect(spot.makerFee + spot.takerFee + 0.0006).toBeCloseTo(0.0046, 12); // spot would put it at 1.84%
   });
 
   test('a tight long stop widens to the floor; the target and time stop stretch by the same factor', () => {

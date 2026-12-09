@@ -16,7 +16,7 @@
 //    longer holds. It never touches other orders or positions.
 import { getDb, audit, OPEN_BROKER_ROWS } from '../core/db';
 import { log, now, uid } from '../core/util';
-import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
+import { paper, paperBus } from '../trading/paper';
 import { entryTtlMs } from '../trading/strategies';
 import {
   AlpacaClient, AlpacaError, PAPER_BASE, MIN_NOTIONAL_USD, alpacaConfigFromEnv, flatSymbol, slashSymbol, floorTo, ceilTo, fmtTo,
@@ -25,6 +25,9 @@ import {
 export { floorTo, ceilTo, fmtTo };
 
 export const BROKER = 'alpaca-paper';
+/** Alpaca charges its own crypto fee (0.25% taker at the base tier), deducted in the coin on buys; it does not change
+ *  with the venue AXON's paper account models (exec-config.ts). */
+const ALPACA_TAKER_FEE = 0.0025;
 export const TERMINAL = new Set(['filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day', 'skipped', 'error']);
 export type MirrorState = 'off' | 'no_keys' | 'refused' | 'connecting' | 'ready' | 'error';
 interface Rules { tradable: boolean; minQty: number; qtyInc: number; pxInc: number }
@@ -265,7 +268,7 @@ export class AlpacaMirror {
     const buyingPower = Number(this.account.non_marginable_buying_power ?? this.account.cash);
     const notional = qty * (price ?? quote?.ap ?? o.ref_price);
     if (notional < MIN_NOTIONAL_USD) return skip(`order value $${notional.toFixed(2)} is below Alpaca's $${MIN_NOTIONAL_USD} minimum`);
-    const need = notional * (1 + PAPER_CONFIG.takerFee);
+    const need = notional * (1 + ALPACA_TAKER_FEE);
     if (!(need <= buyingPower)) return skip(`needs $${need.toFixed(2)}; Alpaca paper buying power is $${buyingPower.toFixed(2)}`);
     // Claim the coin before sending, so a crash mid-send still leaves it marked as the mirror's.
     this.setSymbol(symbol, { instrument: o.instrument, state: 'active', cycle_id: cycle, since: now(), note: null });
@@ -331,7 +334,7 @@ export class AlpacaMirror {
         }
       } else {
         // Someone else added to this coin meanwhile: sell only what the mirror bought, never more.
-        const qty = floorTo(bought * (1 - PAPER_CONFIG.takerFee), rules?.qtyInc ?? 0);
+        const qty = floorTo(bought * (1 - ALPACA_TAKER_FEE), rules?.qtyInc ?? 0);
         const clientId = `axon-x-${uid()}`;
         getDb().query('UPDATE broker_orders SET qty=?, client_order_id=? WHERE id=?').run(qty, clientId, row.id);
         await this.send({ ...row, qty }, { symbol: s.symbol, qty: fmtTo(qty, rules?.qtyInc ?? 0), side: 'sell', type: 'market', time_in_force: 'gtc', client_order_id: clientId });

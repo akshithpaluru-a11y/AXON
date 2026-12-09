@@ -59,8 +59,12 @@ describe('live shadows store both results', () => {
     expect(r.ret_fut).toBeCloseTo(0.04 - FUTURES_COSTS.makerFee - FUTURES_COSTS.makerFee * 1.04, 12);
     expect(r.ret_fut).toBeGreaterThan(r.ret); // cheaper fees
     expect(SHADOW_COSTS.style).toBe('limit');
-    const st = shadowStats(30).byStrategy.find((x: any) => x.id === 'f')!;
-    expect(st.futures.closed).toBe(1);
-    expect(st.futures.avgRet).toBeCloseTo(r.ret_fut, 12);
+    const all = shadowStats(30);
+    const st = all.byStrategy.find((x: any) => x.id === 'f')!;
+    expect(all.venue).toBe('futures'); // AXON trades futures, so the futures result is the one that counts...
+    expect(st.closed).toBe(1);
+    expect(st.avgRet).toBeCloseTo(r.ret_fut, 12);
+    expect(st.other.avgRet).toBeCloseTo(r.ret, 12); // ...and spot is shown for comparison
+    expect(all.otherCosts.makerFee).toBe(SHADOW_COSTS.makerFee);
   });
 });

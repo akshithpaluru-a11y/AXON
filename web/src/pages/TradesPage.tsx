@@ -160,7 +160,7 @@ function TradeExplain({ id, onClose }: { id: string; onClose: () => void }) {
         {open ? <span><span className="tvis-live">{t.side === 'short' ? 'SHORT OPEN' : 'HOLDING'}</span> <span className="dim">best so far {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))}</span></span> : <>
           <span className={`b ${L.outCls}`}>{L.out}</span> @ <b style={{ color: '#fff' }}>{px(t.exit)}</b> <span className="dim">{String(t.exitReason).replace(/_/g, ' ')} after {dur(t.closed - t.opened)}</span>
           <span className="hc" style={heat(t.ret, 0.01)}>{pct(t.ret)}</span> <b className={cls(t.pnl)}>{usd(t.pnl)}</b>
-          <span className="dim2">best during trade {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))} · fees {usd(t.fees)}{t.borrowFee ? ` (incl. modelled borrow ${usd(t.borrowFee)})` : ''}</span></>}
+          <span className="dim2">best during trade {pct(t.mfe)} · worst {pct(-Math.abs(t.mae ?? 0))} · fees {usd(t.fees)}{t.borrowFee ? ` (incl. modelled borrow ${usd(t.borrowFee)})` : ''}{t.funding ? ` (incl. funding ${usd(t.funding)}${t.funding < 0 ? ' received' : ''})` : ''}</span></>}
       </div>
       {t.review && <div className="explain-rev"><span className={`b ${VERDICT_CLS[t.review.verdict]}`}>{t.review.verdict.toUpperCase()}</span> <span className="dim">{t.review.reasons.filter((x: string) => !x.startsWith('reviewed after the fact')).join('; ')}</span></div>}
     </div>

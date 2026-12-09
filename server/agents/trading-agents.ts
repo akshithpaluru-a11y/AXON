@@ -14,7 +14,7 @@ import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, paramCooldownActive, type StrategyRow } from '../trading/research';
-import { openShadow, markShadow, advanceShadows, promotionStatus, pooledResearch, backfillFuturesScores } from '../trading/shadow';
+import { openShadow, markShadow, advanceShadows, promotionStatus, demotionStatus, pooledResearch, backfillFuturesScores } from '../trading/shadow';
 import { recentNews } from './news';
 import { remember } from './memory';
 import { A08label } from './intel-agents';
@@ -171,9 +171,19 @@ export const A08 = register({
       promoted.push(p.id);
       remember({ kind: 'decision', source: 'shadow-promotion', agent: 'A08-research', content: `Promoted ${p.id} from ${p.stage} to paper: ${p.shadow.closed} shadow trades, PF ${p.shadow.profitFactor?.toFixed(2)}, avg ${((p.shadow.avgRet ?? 0) * 100).toFixed(2)}%/trade; walk-forward PF ${p.research.profitFactor?.toFixed(2)} over ${p.research.assets} coins`, evidence: p });
     }
-    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}`;
+    // retirements regardless of auto-apply: they only stop losses (DEMOTION_RULES), and the strategy keeps being
+    // shadow-tracked, so it can earn its way back through the promotion rules
+    const retired: string[] = [];
+    for (const d of demotionStatus(listStrategies()).filter((x) => x.demote)) {
+      setStrategyStage(d.id, 'retired', 'A08-research (shadow record loses)');
+      retired.push(d.id);
+      hub.pushIntel({ type: 'risk', severity: 'warn', title: `${d.id} retired: its shadow trades lose money`, body: d.reason, assets: [], source: 'A08 research (demotion rule)', kind: 'computed' });
+      remember({ kind: 'decision', source: 'shadow-demotion', agent: 'A08-research', content: `Retired ${d.id}: ${d.reason}`, evidence: d });
+      log('warn', 'research', `${d.id} retired: ${d.reason}`);
+    }
+    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}${retired.length ? `; RETIRED ${retired.join(', ')}` : ''}`;
     // a batch that outlived the agent timeout is still running; never run two at once
-    if (researchBusy) return { summary: `${head}; previous walk-forward batch still running`, outputs: { promoted } };
+    if (researchBusy) return { summary: `${head}; previous walk-forward batch still running`, outputs: { promoted, retired } };
     const assets = A03.cfg.assets;
     const strategies = all.filter((s) => strategyById.has(s.id));
     const pairs = strategies.flatMap((s) => assets.map((a) => ({ a, s })));
@@ -202,13 +212,13 @@ export const A08 = register({
     if (failed && !lines.length) throw new Error(`walk-forward failed: ${failed}`);
     const last = pairs[cursor % pairs.length].s.id;
     const pooled = pooledResearch(last);
-    if (!lines.length && !failed && fresh + skipped >= pairs.length) return { summary: `${head}; all ${pairs.length} strategy x coin pairs walk-forwarded within the last hour`, outputs: { promoted } };
+    if (!lines.length && !failed && fresh + skipped >= pairs.length) return { summary: `${head}; all ${pairs.length} strategy x coin pairs walk-forwarded within the last hour`, outputs: { promoted, retired } };
     return {
       summary: `${head}; ${lines.length} walk-forwards in ${Math.round((now() - t0) / 1000)}s (sweep ${(cursor % pairs.length) + 1}/${pairs.length})`
         + `${fresh ? `, ${fresh} already tested this hour` : ''}${skipped ? `, ${skipped} skipped (short history)` : ''}${failed ? `; stopped: ${failed}` : ''}`
         + `${proposals.length ? `; ${proposals.length} param proposal(s), ${applied ? `${applied} APPLIED (auto-apply on)` : 'pending approval'}` : ''}`
         + `${lines.length ? `; last ${lines.at(-1)}; ${last} all coins so far: ${pooled.trades} trades over ${pooled.assets} coins, PF ${pooled.profitFactor?.toFixed(2) ?? '—'}` : ''}`,
-      outputs: { backtestIds, proposals, applied, promoted },
+      outputs: { backtestIds, proposals, applied, promoted, retired },
     };
   },
 });

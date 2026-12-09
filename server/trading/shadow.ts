@@ -13,18 +13,30 @@ import { perpFor } from '../core/registry';
 import { perps, perpHistory } from '../adapters/krakenfut';
 import { tradeStats } from '../../shared/stats';
 import type { Candle } from '../../shared/types';
-import { EXEC } from './exec-config';
+import { EXEC, VENUE, VENUE_FEES } from './exec-config';
 import { DEFAULT_BT } from './backtest';
 import type { StrategySignal } from './strategies';
 
 export const SHADOW_VERSION = 'shadow-v1';
+// Every shadow is costed both ways: as spot (ret, r_mult: spot fees, borrow on shorts) and as a perpetual future
+// (ret_fut, r_mult_fut: futures fees, Kraken funding, no borrow). The venue AXON trades (exec-config.ts) decides which
+// one counts for promotion, retirement and bet-size caps; the other is shown for comparison.
+const SPOT_FEES = VENUE === 'spot' ? EXEC : VENUE_FEES.spot;
+/** Spot costing of a shadow (also the fill rules both costings share). */
 export const SHADOW_COSTS: ShadowCosts = {
-  style: EXEC.orderStyle, makerFee: EXEC.makerFee, takerFee: EXEC.takerFee, slippageBps: DEFAULT_BT.slippageBps,
-  borrowPer4h: EXEC.borrowFeePer4h, ttlBars: DEFAULT_BT.limitTtlBars ?? 1,
+  style: EXEC.orderStyle, makerFee: SPOT_FEES.makerFee, takerFee: SPOT_FEES.takerFee, slippageBps: DEFAULT_BT.slippageBps,
+  borrowPer4h: SPOT_FEES.borrowFeePer4h, ttlBars: DEFAULT_BT.limitTtlBars ?? 1,
 };
-/** ASSUMPTION, for comparison only (AXON trades spot): perpetual-futures fees, roughly a low-volume tier on a crypto
- *  futures venue. Set AXON_FUT_MAKER_FEE / AXON_FUT_TAKER_FEE to your venue's rates. Funding comes from Kraken Futures. */
-export const FUTURES_COSTS: FuturesCosts = { makerFee: Number(process.env.AXON_FUT_MAKER_FEE ?? 0.0002), takerFee: Number(process.env.AXON_FUT_TAKER_FEE ?? 0.0005) };
+/** Perpetual-futures costing: AXON's own fees when it trades futures; otherwise AXON_FUT_MAKER_FEE / AXON_FUT_TAKER_FEE
+ *  or the futures preset. Funding comes from Kraken Futures. */
+export const FUTURES_COSTS: FuturesCosts = VENUE === 'futures' ? { makerFee: EXEC.makerFee, takerFee: EXEC.takerFee }
+  : { makerFee: Number(process.env.AXON_FUT_MAKER_FEE ?? VENUE_FEES.futures.makerFee), takerFee: Number(process.env.AXON_FUT_TAKER_FEE ?? VENUE_FEES.futures.takerFee) };
+type Costed = Pick<Row, 'status' | 'ret'> & { ret_fut?: number | null };
+const asFutures = (r: Costed) => ({ status: r.status, ret: r.ret_fut ?? null });
+/** A shadow's result at the venue AXON trades. */
+const atVenue = (r: Costed) => (VENUE === 'futures' ? asFutures(r) : r);
+/** ...and at the other one (comparison only). */
+const atOther = (r: Costed) => (VENUE === 'futures' ? r : asFutures(r));
 
 /** Sum of Kraken Futures' hourly relative funding rates at each hour boundary in (fromT, toT], from the 1-minute samples
  *  this process has seen (falls back to the latest rate). known=false when there is no funding data for the coin. */
@@ -73,6 +85,11 @@ export const PROMOTION_RULES = { minTrades: 30, minProfitFactor: 1.15, lookbackD
  *  it keeps producing live evidence while each mistake costs a quarter as much. Forward evidence overrules history:
  *  the shadow record that would promote a strategy (PROMOTION_RULES) lifts the cap. It never raises any size. */
 export const EVIDENCE_RULES = { minResearchAssets: 3, minResearchTrades: 100, maxProfitFactor: 1, cap: 0.25 };
+/** And back out: a trading strategy is retired when its forward shadow record since it was approved clearly loses after
+ *  costs (at least minTrades finished, negative average, profit factor below maxProfitFactor) and research does not say
+ *  it wins. Shadow trades count, not just paper trades, because the risk gate and the size caps keep a losing
+ *  strategy's real trades few and small, so its paper record alone fills up too slowly to catch it. */
+export const DEMOTION_RULES = { minTrades: 15, maxProfitFactor: 0.8, lookbackDays: 21 };
 const GAP_BARS = 3; // a hole this many bars wide in the bar store voids the shadow instead of guessing through it
 
 interface Row {
@@ -203,9 +220,9 @@ export function evidenceSizeCap(strategyId: string): EvidenceCap {
   const wf = pooledResearch(id);
   const losing = wf.assets >= E.minResearchAssets && wf.trades >= E.minResearchTrades && wf.profitFactor !== null && wf.profitFactor < E.maxProfitFactor;
   if (!losing) return { cap: 1, reason: null, research: wf, shadow: null };
-  const rows = getDb().query("SELECT status, ret FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')")
-    .all(id, now() - R.lookbackDays * 86_400_000) as Pick<Row, 'status' | 'ret'>[];
-  const sh = summarize(rows);
+  const rows = getDb().query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')")
+    .all(id, now() - R.lookbackDays * 86_400_000) as Costed[];
+  const sh = summarize(rows.map(atVenue));
   const history = `walk-forward PF ${wf.profitFactor!.toFixed(2)} over ${wf.trades} out-of-sample trades on ${wf.assets} coins`;
   if (sh.closed >= R.minTrades && (sh.profitFactor ?? 0) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0) {
     return { cap: 1, reason: `${history}, but ${sh.closed} recent shadow trades are profitable (PF ${sh.profitFactor!.toFixed(2)}), so no cap`, research: wf, shadow: sh };
@@ -218,12 +235,29 @@ export function promotionStatus(strategies: { id: string; stage: string; approve
   const R = PROMOTION_RULES;
   return strategies.filter((s) => s.stage === 'research' || s.stage === 'retired').map((s) => {
     const since = Math.max(s.approved_at ?? 0, now() - R.lookbackDays * 86_400_000);
-    const rows = db.query("SELECT status, ret FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Pick<Row, 'status' | 'ret'>[];
-    const sh = summarize(rows);
+    const rows = db.query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Costed[];
+    const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);
     const ready = sh.closed >= R.minTrades && (sh.profitFactor ?? 0) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0
       && wf.assets >= R.minResearchAssets && (wf.expectancy ?? 0) > 0;
     return { id: s.id, stage: s.stage, shadow: sh, research: wf, ready };
+  });
+}
+
+/** Trading strategies whose shadow record since approval meets DEMOTION_RULES (demote: true) and why. */
+export function demotionStatus(strategies: { id: string; stage: string; approved_at: number }[]) {
+  const db = getDb();
+  const D = DEMOTION_RULES;
+  return strategies.filter((s) => s.stage === 'paper').map((s) => {
+    const since = Math.max(s.approved_at ?? 0, now() - D.lookbackDays * 86_400_000);
+    const rows = db.query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Costed[];
+    const sh = summarize(rows.map(atVenue));
+    const wf = pooledResearch(s.id);
+    const researchSaysWins = wf.assets >= PROMOTION_RULES.minResearchAssets && (wf.expectancy ?? 0) > 0;
+    const losing = sh.closed >= D.minTrades && (sh.avgRet ?? 0) < 0 && (sh.profitFactor ?? 0) < D.maxProfitFactor;
+    const reason = `${sh.closed} shadow trades since approval average ${((sh.avgRet ?? 0) * 100).toFixed(2)}%/trade at ${VENUE} costs, profit factor ${(sh.profitFactor ?? 0).toFixed(2)} (< ${D.maxProfitFactor})`
+      + (wf.assets ? `; walk-forward PF ${wf.profitFactor?.toFixed(2) ?? '—'} on ${wf.assets} coins` : '');
+    return { id: s.id, stage: s.stage, shadow: sh, research: wf, demote: losing && !researchSaysWins, reason };
   });
 }
 
@@ -236,17 +270,22 @@ export function shadowStats(days = 7, stages: Map<string, { stage: string; appro
     for (const r of rows) { const k = key(r); if (!k) continue; const g = m.get(k); if (g) g.push(r); else m.set(k, [r]); }
     return m;
   };
-  // the same trades costed as perpetual futures (comparison only): closed rows, with ret_fut in place of ret
-  const fut = (rs: Row[]) => summarize(rs.map((r) => ({ status: r.status, ret: r.ret_fut ?? null })));
-  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...summarize(rs), futures: fut(rs), research: pooledResearch(id) }))
+  // main figures at the venue AXON trades; `other` is the same trades at the other venue's costs (comparison only)
+  const main = (rs: Row[]) => summarize(rs.map(atVenue));
+  const other = (rs: Row[]) => summarize(rs.map(atOther));
+  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...main(rs), other: other(rs), research: pooledResearch(id) }))
     .sort((a, b) => b.signals - a.signals);
-  const byBlock = [...group((r) => (r.outcome === 'blocked' ? r.blocked_by : r.outcome === 'traded' ? 'traded' : null))].map(([rule, rs]) => ({ rule, ...summarize(rs) }))
+  const byBlock = [...group((r) => (r.outcome === 'blocked' ? r.blocked_by : r.outcome === 'traded' ? 'traded' : null))].map(([rule, rs]) => ({ rule, ...main(rs) }))
     .sort((a, b) => b.signals - a.signals);
   const recent = db.query("SELECT id, ts, strategy_id, instrument, tf, direction, outcome, blocked_by, status, entry, exit, exit_reason, ret, r_mult, exit_t FROM shadow_trades ORDER BY ts DESC LIMIT 40").all();
-  const promo = promotionStatus([...stages].map(([id, v]) => ({ id, ...v })));
+  const list = [...stages].map(([id, v]) => ({ id, ...v }));
+  const promo = promotionStatus(list);
+  const futCosts = { ...SHADOW_COSTS, makerFee: FUTURES_COSTS.makerFee, takerFee: FUTURES_COSTS.takerFee, borrowPer4h: 0 };
   return {
-    asOf: now(), days, version: SHADOW_VERSION, costs: SHADOW_COSTS, futuresCosts: FUTURES_COSTS, rules: PROMOTION_RULES, autoApply: getSetting<boolean>('review_auto_apply', false),
-    totals: summarize(rows), totalsFutures: fut(rows), blocked: summarize(rows.filter((r) => r.outcome === 'blocked')), traded: summarize(rows.filter((r) => r.outcome === 'traded')),
-    byStrategy, byBlock, promotion: promo, recent,
+    asOf: now(), days, version: SHADOW_VERSION, venue: VENUE, otherVenue: VENUE === 'futures' ? 'spot' : 'futures',
+    costs: VENUE === 'futures' ? futCosts : SHADOW_COSTS, otherCosts: VENUE === 'futures' ? SHADOW_COSTS : futCosts,
+    rules: PROMOTION_RULES, demotionRules: DEMOTION_RULES, autoApply: getSetting<boolean>('review_auto_apply', false),
+    totals: main(rows), totalsOther: other(rows), blocked: main(rows.filter((r) => r.outcome === 'blocked')), traded: main(rows.filter((r) => r.outcome === 'traded')),
+    byStrategy, byBlock, promotion: promo, demotion: demotionStatus(list), recent,
   };
 }

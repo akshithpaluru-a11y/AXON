@@ -99,7 +99,7 @@ describe('backtest: shorts', () => {
     const t = backtest(bars, shortOnce(5, 105, 95), {}, cfg).trades[0];
     expect(t.reason).toBe('stop');
     expect(t.exit).toBe(105);
-    expect(t.pnl).toBeLessThan(-100);
+    expect(t.pnl).toBeLessThanOrEqual(-100); // the full 1% risk, plus the borrow fee when the venue is spot
   });
   test('a gap up through the stop fills at the worse open', () => {
     const bars = flat(12); bars[7] = { t: 7 * 300_000, o: 108, h: 109, l: 107, c: 108, v: 1 };

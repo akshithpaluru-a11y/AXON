@@ -10,7 +10,7 @@ let n = 0;
 const wf = (strategy: string, coin: string, oos: { trades: number; grossProfit: number; grossLoss: number }) =>
   getDb().query('INSERT INTO backtests (id, ts, strategy_id, instrument, kind, result) VALUES (?,?,?,?,?,?)').run(`b${n++}`, Date.now() - DAY, strategy, coin, 'walkforward', j({ oos }));
 const shadow = (strategy: string, ret: number) =>
-  getDb().query("INSERT INTO shadow_trades (id, ts, strategy_id, status, ret) VALUES (?,?,?,'closed',?)").run(`s${n++}`, Date.now() - DAY, strategy, ret);
+  getDb().query("INSERT INTO shadow_trades (id, ts, strategy_id, status, ret, ret_fut) VALUES (?,?,?,'closed',?,?)").run(`s${n++}`, Date.now() - DAY, strategy, ret, ret);
 
 describe('evidenceSizeCap', () => {
   test('a strategy that loses after costs across enough coins and trades is capped at the minimum size', () => {
