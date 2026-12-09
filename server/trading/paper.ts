@@ -26,8 +26,19 @@ import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
 import { EXEC, borrowFee } from './exec-config';
 import { sizeMultiplier } from './adaptive';
+import { evidenceSizeCap } from './shadow';
 import { entryTtlMs } from './strategies';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
+
+
+/** Bet size for a strategy: its adaptive multiplier (shrinks after losses), capped further when research evidence says
+ *  the strategy loses after costs. Both are ≤ 1, so the risk gate's size can only shrink. */
+function betSize(strategyId: string | undefined): { sizeMult: number; sizeReason?: string } {
+  if (!strategyId) return { sizeMult: 1 };
+  const adaptive = sizeMultiplier(strategyId);
+  const ev = evidenceSizeCap(strategyId);
+  return ev.cap < adaptive ? { sizeMult: ev.cap, sizeReason: ev.reason ?? undefined } : { sizeMult: adaptive };
+}
 
 export const PAPER_CONFIG = {
   startingCash: 100_000,
@@ -174,7 +185,7 @@ class PaperEngine {
       positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument, p.side) ?? p.entry_price) * p.qty })), ...reserved],
       workingOrders: this.working.size, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
       venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations,
-      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, sizeMult: sizeMultiplier(intent.strategyId), borrowFeeRate: EXEC.borrowFeePer4h,
+      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, ...betSize(intent.strategyId), borrowFeeRate: EXEC.borrowFeePer4h,
     }, this.policy);
     const decisionId = uid('rd');
     db.query('INSERT INTO risk_decisions (id, ts, client_order_id, approved, checks, policy_version, mode) VALUES (?,?,?,?,?,?,?)').run(decisionId, now(), intent.clientOrderId, decision.approved ? 1 : 0, j(decision.checks), this.policyVersion, this.mode);

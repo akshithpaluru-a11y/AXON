@@ -69,6 +69,7 @@ export interface RiskState {
   feeRate: number;                // taker
   makerFeeRate?: number;          // resting (limit) fills; defaults to the taker rate if absent
   sizeMult?: number;              // adaptive bet size for this strategy; clamped to (0, 1], so it can only shrink risk
+  sizeReason?: string;            // why the size is below the adaptive multiplier (research evidence cap), for the audit trail
   borrowFeeRate?: number;         // shorts: modelled borrow fee per period, counted once in the cost check
 }
 
@@ -111,7 +112,7 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     add('stop_defined', Number.isFinite(stopDist) && stopDist > 0, `stop distance ${Number.isFinite(stopDist) ? `${+stopDist.toPrecision(6)} (${((stopDist / intent.refPrice) * 100).toFixed(2)}%)${short ? ', stop above entry' : ''}` : 'undefined'}`);
     if (Number.isFinite(stopDist) && stopDist > 0 && s.equity > 0) {
       const m = Math.min(1, Math.max(0.01, s.sizeMult ?? 1));
-      if (s.sizeMult !== undefined) add('adaptive_size', true, `bet size ${(m * 100).toFixed(0)}% of normal (can only shrink risk)`, m, 1);
+      if (s.sizeMult !== undefined) add('adaptive_size', true, `bet size ${(m * 100).toFixed(0)}% of normal (can only shrink risk)${s.sizeReason ? `: ${s.sizeReason}` : ''}`, m, 1);
       const byRisk = (s.equity * p.riskPerTradePct) / stopDist;
       const byNotional = (s.equity * p.maxPositionPct * p.leverage) / intent.refPrice;
       qty = Math.min(byRisk, byNotional) * m; // the adaptive multiplier scales the final size (m ≤ 1)

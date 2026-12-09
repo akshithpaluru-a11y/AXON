@@ -7,10 +7,15 @@ import { paper, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, listProposals, setStrategyStage } from '../trading/research';
 import { reviews, autoApply, setAutoApply, scoreRecord, lossCapPct, REVIEW_RULES, REVIEW_VERSION } from '../trading/review';
 import { sizeMultiplier, ADAPTIVE_RULES, ADAPTIVE_VERSION } from '../trading/adaptive';
+/** The bet size the next trade will use (adaptive multiplier, capped by research evidence) and why, for the BOT page. */
+const sizeFor = (id: string) => {
+  const adaptive = sizeMultiplier(id), ev = evidenceSizeCap(id);
+  return ev.cap < adaptive ? { size: ev.cap, sizeReason: ev.reason } : { size: adaptive, sizeReason: ev.reason };
+};
 import { STRATEGIES } from '../trading/strategies';
 import { SCORE_THRESHOLD, evalStats } from '../agents/trading-agents';
 import { ASSETS } from '../core/registry';
-import { shadowStats } from '../trading/shadow';
+import { shadowStats, evidenceSizeCap } from '../trading/shadow';
 
 const ACTOR = 'operator';
 
@@ -45,7 +50,7 @@ get('/bot/summary', () => {
     const last = ts.map((t) => t.review).find((r) => r);
     return { id: s.id, version: s.version, stage: s.stage, params: s.params, trades: sst.trades, winRate: sst.winRate, pnl: ts.reduce((a, t) => a + t.pnl, 0),
       expectancy: sst.expectancy, profitFactor: sst.profitFactor, avgRet: ts.length ? ts.reduce((a, t) => a + (t.ret ?? 0), 0) / ts.length : null,
-      versionRecord: sc.stats, atRisk: sc.reasons, lastReview: last ?? null, size: sizeMultiplier(s.id), pendingProposals: props.filter((p) => p.strategy_id === s.id && p.status === 'pending') };
+      versionRecord: sc.stats, atRisk: sc.reasons, lastReview: last ?? null, ...sizeFor(s.id), pendingProposals: props.filter((p) => p.strategy_id === s.id && p.status === 'pending') };
   });
   const fills = db.query(`SELECT f.ts, f.price, f.qty, f.fee, f.liquidity, o.instrument, o.side, o.intent, o.type, o.strategy, o.position_id
     FROM fills f JOIN orders o ON o.id=f.order_id ORDER BY f.ts DESC LIMIT 200`).all();

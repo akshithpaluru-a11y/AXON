@@ -231,6 +231,76 @@ export const STRATEGIES: StrategyDef[] = [
       };
     },
   },
+  {
+    id: 'failed_breakdown', version: '1.0.0', name: 'Failed breakdown (fade, long)', tf: '5m',
+    description: 'The opposite bet to a volume breakdown: a bar closed below the prior N-bar low on heavy volume, and within a few bars price closes back above that broken low (the breakdown failed). Long from the reclaim, stop under the flush low, target a multiple of the risk. Starts in research: shadow-tested, trades only if promoted on evidence.',
+    regimes: ['range', 'trending_up'], direction: 'long',
+    defaults: { lookback: 20, volMult: 2, reclaimBars: 3, stopBuf: 0.25, rr: 2, maxBars: 18 },
+    grid: { lookback: [20, 36], volMult: [1.5, 2, 3], reclaimBars: [1, 3], rr: [1.5, 2, 3] },
+    minBars: 60, seedStage: 'research',
+    evaluate(b, p, ctx) {
+      if (b.length < p.lookback + p.reclaimBars + 22) return null;
+      const i = b.length - 1, x = b[i];
+      if (!(x.c > x.o)) return null;
+      const k = ctx ?? new IndCtx(b);
+      const v = k.v, vs = k.volSma(20);
+      for (let j = i - 1; j >= i - p.reclaimBars; j--) {
+        const r = b[j], range = r.h - r.l;
+        let level = Infinity;
+        for (let m = j - p.lookback; m < j; m++) level = Math.min(level, b[m].l);
+        if (!(r.c < level && v[j] > p.volMult * vs[j - 1] && range > 0 && (r.h - r.c) / range >= 0.7)) continue;
+        // the most recent breakdown decides: this bar must be the FIRST close back above the broken low
+        if (!(x.c > level)) return null;
+        for (let m = j + 1; m < i; m++) if (b[m].c > level) return null;
+        let flush = Infinity;
+        for (let m = j; m <= i; m++) flush = Math.min(flush, b[m].l);
+        const a = k.atr(14);
+        const stop = flush - p.stopBuf * a[i];
+        if (!(stop < x.c)) return null;
+        return {
+          direction: 'long', ref: x.c, stop, target: x.c + p.rr * (x.c - stop), maxBars: p.maxBars, barTime: x.t,
+          rationale: `Breakdown below ${level} on ${(v[j] / vs[j - 1]).toFixed(1)}x volume ${i - j} bar(s) ago failed: close ${x.c} back above it. Stop under the flush low ${flush}.`,
+          evidence: [{ fact: 'broken low', value: level }, { fact: 'flush low', value: flush }, { fact: 'breakdown volume / 20-bar avg', value: v[j] / vs[j - 1] }, { fact: 'bars since breakdown', value: i - j }],
+        };
+      }
+      return null;
+    },
+  },
+  {
+    id: 'failed_breakout', version: '1.0.0', name: 'Failed breakout (fade, short)', tf: '5m',
+    description: 'The opposite bet to a volume breakout: a bar closed above the prior N-bar high on heavy volume, and within a few bars price closes back below that broken high (the breakout failed). Short from the rejection, stop over the spike high, target a multiple of the risk. Paper only. Starts in research: shadow-tested, trades only if promoted on evidence.',
+    regimes: ['range', 'trending_down'], direction: 'short',
+    defaults: { lookback: 20, volMult: 2, reclaimBars: 3, stopBuf: 0.25, rr: 2, maxBars: 18 },
+    grid: { lookback: [20, 36], volMult: [1.5, 2, 3], reclaimBars: [1, 3], rr: [1.5, 2, 3] },
+    minBars: 60, seedStage: 'research',
+    evaluate(b, p, ctx) {
+      if (b.length < p.lookback + p.reclaimBars + 22) return null;
+      const i = b.length - 1, x = b[i];
+      if (!(x.c < x.o)) return null;
+      const k = ctx ?? new IndCtx(b);
+      const v = k.v, vs = k.volSma(20);
+      for (let j = i - 1; j >= i - p.reclaimBars; j--) {
+        const r = b[j], range = r.h - r.l;
+        let level = -Infinity;
+        for (let m = j - p.lookback; m < j; m++) level = Math.max(level, b[m].h);
+        if (!(r.c > level && v[j] > p.volMult * vs[j - 1] && range > 0 && (r.c - r.l) / range >= 0.7)) continue;
+        // the most recent breakout decides: this bar must be the FIRST close back below the broken high
+        if (!(x.c < level)) return null;
+        for (let m = j + 1; m < i; m++) if (b[m].c < level) return null;
+        let spike = -Infinity;
+        for (let m = j; m <= i; m++) spike = Math.max(spike, b[m].h);
+        const a = k.atr(14);
+        const stop = spike + p.stopBuf * a[i];
+        if (!(stop > x.c)) return null;
+        return {
+          direction: 'short', ref: x.c, stop, target: x.c - p.rr * (stop - x.c), maxBars: p.maxBars, barTime: x.t,
+          rationale: `Breakout above ${level} on ${(v[j] / vs[j - 1]).toFixed(1)}x volume ${i - j} bar(s) ago failed: close ${x.c} back below it. Stop over the spike high ${spike}.`,
+          evidence: [{ fact: 'broken high', value: level }, { fact: 'spike high', value: spike }, { fact: 'breakout volume / 20-bar avg', value: v[j] / vs[j - 1] }, { fact: 'bars since breakout', value: i - j }],
+        };
+      }
+      return null;
+    },
+  },
 ];
 
 /**
@@ -259,6 +329,10 @@ export const HIGHER_TF: StrategyDef[] = [
   onTf(byId('mean_reversion_bb'), '1h', { defaults: { maxBars: 12 } }),
   onTf(byId('mean_reversion_bb_short'), '15m', { defaults: { maxBars: 16 } }),
   onTf(byId('mean_reversion_bb_short'), '1h', { defaults: { maxBars: 12 } }),
+  onTf(byId('failed_breakdown'), '15m', { defaults: { lookback: 32, maxBars: 24 }, grid: { lookback: [24, 48] } }),
+  onTf(byId('failed_breakdown'), '1h', { defaults: { lookback: 24, volMult: 1.5, maxBars: 24 }, grid: { lookback: [24, 48], volMult: [1.5, 2] } }),
+  onTf(byId('failed_breakout'), '15m', { defaults: { lookback: 32, maxBars: 24 }, grid: { lookback: [24, 48] } }),
+  onTf(byId('failed_breakout'), '1h', { defaults: { lookback: 24, volMult: 1.5, maxBars: 24 }, grid: { lookback: [24, 48], volMult: [1.5, 2] } }),
 ];
 STRATEGIES.push(...HIGHER_TF);
 export const strategyById = new Map(STRATEGIES.map((s) => [s.id, s]));

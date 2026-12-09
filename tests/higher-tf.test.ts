@@ -9,7 +9,7 @@ beforeAll(() => { openDb(':memory:'); seedStrategies(); });
 
 describe('higher-timeframe variants', () => {
   test('each variant is registered under its own id and timeframe', () => {
-    expect(HIGHER_TF.length).toBe(12);
+    expect(HIGHER_TF.length).toBe(16);
     for (const s of HIGHER_TF) {
       expect(s.id.endsWith(`_${s.tf}`)).toBe(true);
       expect(['15m', '1h']).toContain(s.tf);

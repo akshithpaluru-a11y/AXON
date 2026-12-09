@@ -22,6 +22,11 @@ export const SHADOW_COSTS: ShadowCosts = {
 };
 /** A research or retired strategy goes live only with forward (shadow) and historical (walk-forward) evidence. */
 export const PROMOTION_RULES = { minTrades: 30, minProfitFactor: 1.15, lookbackDays: 21, minResearchAssets: 3 };
+/** The other direction: research evidence can shrink a live strategy's bets. A strategy whose pooled walk-forward loses
+ *  after costs (profit factor below 1 over enough out-of-sample trades on enough coins) trades at the minimum size, so
+ *  it keeps producing live evidence while each mistake costs a quarter as much. Forward evidence overrules history:
+ *  the shadow record that would promote a strategy (PROMOTION_RULES) lifts the cap. It never raises any size. */
+export const EVIDENCE_RULES = { minResearchAssets: 3, minResearchTrades: 100, maxProfitFactor: 1, cap: 0.25 };
 const GAP_BARS = 3; // a hole this many bars wide in the bar store voids the shadow instead of guessing through it
 
 interface Row {
@@ -142,6 +147,24 @@ export function pooledResearch(strategyId: string) {
 
 /** Research/retired strategies that have earned a place: forward shadow evidence since their last stage change, plus
  *  positive walk-forward results pooled across several coins. */
+export interface EvidenceCap { cap: number; reason: string | null; research: ReturnType<typeof pooledResearch>; shadow: Stats | null }
+/** Bet-size cap from research and shadow evidence (see EVIDENCE_RULES). cap is 1 when no cap applies. */
+export function evidenceSizeCap(strategyId: string): EvidenceCap {
+  const id = strategyId.split('@')[0];
+  const E = EVIDENCE_RULES, R = PROMOTION_RULES;
+  const wf = pooledResearch(id);
+  const losing = wf.assets >= E.minResearchAssets && wf.trades >= E.minResearchTrades && wf.profitFactor !== null && wf.profitFactor < E.maxProfitFactor;
+  if (!losing) return { cap: 1, reason: null, research: wf, shadow: null };
+  const rows = getDb().query("SELECT status, ret FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')")
+    .all(id, now() - R.lookbackDays * 86_400_000) as Pick<Row, 'status' | 'ret'>[];
+  const sh = summarize(rows);
+  const history = `walk-forward PF ${wf.profitFactor!.toFixed(2)} over ${wf.trades} out-of-sample trades on ${wf.assets} coins`;
+  if (sh.closed >= R.minTrades && (sh.profitFactor ?? 0) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0) {
+    return { cap: 1, reason: `${history}, but ${sh.closed} recent shadow trades are profitable (PF ${sh.profitFactor!.toFixed(2)}), so no cap`, research: wf, shadow: sh };
+  }
+  return { cap: E.cap, reason: `research says it loses after costs (${history}); bets capped at ${E.cap * 100}% until shadow trades prove otherwise`, research: wf, shadow: sh };
+}
+
 export function promotionStatus(strategies: { id: string; stage: string; approved_at: number }[]) {
   const db = getDb();
   const R = PROMOTION_RULES;
