@@ -5,6 +5,7 @@
 import type { Candle } from '../../shared/types';
 import { ema, rsi, atr, sma, stdAt } from '../../shared/indicators';
 import { tfMs, type Timeframe } from '../../shared/timeframes';
+import { ROUND_TRIP_COST, STOP_COST_MULT } from './exec-config';
 
 export type Direction = 'long' | 'short';
 
@@ -335,6 +336,38 @@ export const HIGHER_TF: StrategyDef[] = [
   onTf(byId('failed_breakout'), '1h', { defaults: { lookback: 24, volMult: 1.5, maxBars: 24 }, grid: { lookback: [24, 48], volMult: [1.5, 2] } }),
 ];
 STRATEGIES.push(...HIGHER_TF);
+
+/** Longest a widened trade's time stop may stretch, as a multiple of the strategy's own maxBars. */
+const MAX_HOLD_STRETCH = 4;
+/**
+ * Never let a stop sit closer to the entry than `mult` round-trip costs. The raw ATR and swing stops were often about
+ * 0.45% away while a losing round trip costs about 0.46% (maker in, taker stop out, slippage), so fees alone were about
+ * 1R and a stopped trade lost about 2R. Backtests of every strategy over all 16 coins (Dec 2026, read-only replay of
+ * the cached bars) showed a floor of 4 costs cutting the average loss per trade on the 5m strategies by 60-90%, and
+ * helping or holding steady on every 15m and 1h variant. The target stretches by the same factor so reward:risk is
+ * unchanged; the time stop stretches too (at most MAX_HOLD_STRETCH times), because a wider move needs longer to happen.
+ * Pure function of the signal, so research caching stays valid.
+ */
+export function applyCostFloor(sig: StrategySignal | null, mult = STOP_COST_MULT, cost = ROUND_TRIP_COST): StrategySignal | null {
+  if (!sig || !(mult > 0) || !(cost > 0)) return sig;
+  const short = sig.direction === 'short';
+  const dist = short ? sig.stop - sig.ref : sig.ref - sig.stop;
+  const floor = mult * cost * sig.ref;
+  if (!(dist > 0) || dist >= floor) return sig;
+  const f = floor / dist;
+  const reward = Math.abs(sig.target - sig.ref) * f;
+  const target = short ? sig.ref - reward : sig.ref + reward;
+  if (!(target > 0)) return null;
+  return {
+    ...sig, stop: short ? sig.ref + floor : sig.ref - floor, target, maxBars: Math.max(1, Math.round(sig.maxBars * Math.min(MAX_HOLD_STRETCH, f))),
+    evidence: [...sig.evidence, { fact: `stop widened ${f.toFixed(1)}x to ${mult} round-trip costs (${((floor / sig.ref) * 100).toFixed(2)}%)`, value: floor / sig.ref }],
+  };
+}
+// Every registered strategy (live, shadow and research alike) goes through the floor, so all three test the same trade.
+for (const s of STRATEGIES) {
+  const raw = s.evaluate;
+  s.evaluate = (b, p, ctx) => applyCostFloor(raw.call(s, b, p, ctx));
+}
 export const strategyById = new Map(STRATEGIES.map((s) => [s.id, s]));
 void L;
 

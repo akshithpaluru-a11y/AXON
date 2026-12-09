@@ -21,7 +21,15 @@ describe('higher-timeframe variants', () => {
   test('a variant evaluates with its base strategy rules', () => {
     const base = strategyById.get('trend_pullback')!;
     const v = strategyById.get('trend_pullback_1h')!;
-    expect(v.evaluate).toBe(base.evaluate);
+    // Both go through the same cost floor wrapper, so compare behaviour: identical signals on identical bars.
+    const bars = Array.from({ length: 400 }, (_, i) => {
+      const c = 100 + 8 * Math.sin(i / 9) + i * 0.05;
+      return { t: i * 300_000, o: c - 0.2, h: c + 0.6, l: c - 0.6, c, v: 100 + (i % 7) * 30, complete: true };
+    });
+    for (let i = base.minBars; i <= bars.length; i += 7) {
+      const w = bars.slice(Math.max(0, i - 300), i);
+      expect(v.evaluate(w, base.defaults)).toEqual(base.evaluate(w, base.defaults));
+    }
     expect(v.direction).toBe(base.direction);
     expect(v.regimes).toEqual(base.regimes);
   });

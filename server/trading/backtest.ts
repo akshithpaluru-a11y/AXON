@@ -15,7 +15,7 @@
 import type { Candle } from '../../shared/types';
 import { tradeStats, maxDrawdown, sharpe, sortino, bootstrapFinalReturn, simpleReturns } from '../../shared/stats';
 import { IndCtx, type StrategyDef, type StrategySignal } from './strategies';
-import { EXEC, borrowFee } from './exec-config';
+import { EXEC, borrowFee, SLIPPAGE_BPS } from './exec-config';
 
 export const WINDOW = 300; // identical trailing window used live (orchestrator) and in research
 
@@ -24,7 +24,7 @@ export interface BtConfig {
   orderStyle?: 'market' | 'limit'; makerFeeRate?: number; limitTtlBars?: number;
 }
 // limitTtlBars 1: the live entry lives 120 s, shorter than one 5m bar, so it gets at most the next bar.
-export const DEFAULT_BT: BtConfig = { feeRate: EXEC.takerFee, slippageBps: 3, riskPct: 0.005, maxPositionPct: 0.15, startEquity: 100_000,
+export const DEFAULT_BT: BtConfig = { feeRate: EXEC.takerFee, slippageBps: SLIPPAGE_BPS, riskPct: 0.005, maxPositionPct: 0.15, startEquity: 100_000,
   orderStyle: EXEC.orderStyle, makerFeeRate: EXEC.makerFee, limitTtlBars: 1 };
 
 export interface BtTrade { entryT: number; exitT: number; entry: number; exit: number; qty: number; pnl: number; ret: number; reason: string; fees: number; side?: 'long' | 'short' }

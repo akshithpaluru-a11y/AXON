@@ -179,10 +179,10 @@ class PaperEngine {
     const ordersLastHour = (db.query('SELECT COUNT(*) AS n FROM orders WHERE ts>? AND intent=?').get(now() - 3600_000, 'entry') as any).n;
     // Resting entries reserve exposure and count as holdings, so the gate cannot stack orders on one instrument.
     const reserved = [...this.working.values()].filter((w) => w.kind === 'entry' && !w.positionId)
-      .map((w) => ({ asset: w.req!.intent.asset, instrumentId: w.instrument, notional: (w.qty - w.filled) * w.price }));
+      .map((w) => ({ asset: w.req!.intent.asset, instrumentId: w.instrument, notional: (w.qty - w.filled) * w.price, short: w.req!.intent.side === 'sell' }));
     const decision = evaluateRisk(intent, {
       now: now(), killed: this.killed, mode: this.mode, equity: eq.equity, peakEquity: this.peakEquity, dayStartEquity: this.dayStartEquity(eq.equity),
-      positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument, p.side) ?? p.entry_price) * p.qty })), ...reserved],
+      positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument, p.side) ?? p.entry_price) * p.qty, short: p.side === 'short' })), ...reserved],
       workingOrders: this.working.size, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
       venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations,
       feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, ...betSize(intent.strategyId), borrowFeeRate: EXEC.borrowFeePer4h,

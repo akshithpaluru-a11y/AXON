@@ -12,6 +12,7 @@ export interface RiskPolicy {
   maxGrossExposurePct: number;
   maxCorrelatedPct: number;       // exposure in assets with corr > corrThreshold to the new asset
   corrThreshold: number;
+  maxCorrelatedSameSide: number;  // open positions (and resting entries) on the same side in assets correlated with the new one
   maxDailyLossPct: number;        // halt new entries after this realized+unrealized daily loss
   maxDrawdownPct: number;         // halt new entries beyond this drawdown from peak equity
   maxSpreadBps: number;
@@ -29,7 +30,7 @@ export interface RiskPolicy {
 
 export const DEFAULT_POLICY: RiskPolicy = {
   maxOpenPositions: 5, riskPerTradePct: 0.005, maxPositionPct: 0.15, maxAssetPct: 0.15, maxGrossExposurePct: 0.6,
-  maxCorrelatedPct: 0.35, corrThreshold: 0.8, maxDailyLossPct: 0.02, maxDrawdownPct: 0.08, maxSpreadBps: 12,
+  maxCorrelatedPct: 0.35, corrThreshold: 0.8, maxCorrelatedSameSide: 2, maxDailyLossPct: 0.02, maxDrawdownPct: 0.08, maxSpreadBps: 12,
   maxSlippageBps: 15, maxBookParticipation: 0.1, maxQuoteAgeMs: 5000, signalTtlMs: 90_000, cooldownMs: 15 * 60_000,
   maxOrdersPerHour: 10, maxCostToTarget: 0.35, leverage: 1, limitEntryTtlMs: 120_000, allowShort: 1,
 };
@@ -57,7 +58,7 @@ export interface RiskState {
   equity: number;
   peakEquity: number;
   dayStartEquity: number;
-  positions: { asset: string; instrumentId: string; notional: number }[];
+  positions: { asset: string; instrumentId: string; notional: number; short?: boolean }[];
   workingOrders: number;
   ordersLastHour: number;
   seenClientOrderIds: Set<string>;
@@ -124,6 +125,9 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     add('gross_exposure', gross / s.equity <= p.maxGrossExposurePct + 1e-9, `gross ${((gross / s.equity) * 100).toFixed(1)}%`, gross / s.equity, p.maxGrossExposurePct);
     const corrExp = s.positions.filter((x) => (s.correlations[x.asset] ?? 0) > p.corrThreshold).reduce((a, x) => a + x.notional, 0) + notional;
     add('correlated_exposure', corrExp / s.equity <= p.maxCorrelatedPct + 1e-9, `correlated exposure ${((corrExp / s.equity) * 100).toFixed(1)}%`, corrExp / s.equity, p.maxCorrelatedPct);
+    // Small bets add up: one market move took four correlated longs opened in the same minute (Dec 8, 23:10). Count them.
+    const sameSide = s.positions.filter((x) => (s.correlations[x.asset] ?? 0) > p.corrThreshold && !!x.short === short).length;
+    add('correlated_same_side', sameSide < p.maxCorrelatedSameSide, `${sameSide} correlated ${short ? 'short' : 'long'} position${sameSide === 1 ? '' : 's'} open or resting`, sameSide, p.maxCorrelatedSameSide);
   }
 
   const isLimit = intent.orderType === 'limit';
