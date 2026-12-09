@@ -72,15 +72,18 @@ export function macd(close: number[], fast = 12, slow = 26, signal = 9) {
 
 export function rollingStd(v: number[], n: number): number[] {
   const out = NaNs(v.length);
-  for (let i = n - 1; i < v.length; i++) {
-    let s = 0;
-    for (let j = i - n + 1; j <= i; j++) s += v[j];
-    const m = s / n;
-    let ss = 0;
-    for (let j = i - n + 1; j <= i; j++) ss += (v[j] - m) ** 2;
-    out[i] = Math.sqrt(ss / n);
-  }
+  for (let i = n - 1; i < v.length; i++) out[i] = stdAt(v, n, i);
   return out;
+}
+
+/** Population sd of v[i-n+1..i]; exactly rollingStd(v, n)[i] without computing the other indexes. */
+export function stdAt(v: number[], n: number, i: number): number {
+  let s = 0;
+  for (let j = i - n + 1; j <= i; j++) s += v[j];
+  const m = s / n;
+  let ss = 0;
+  for (let j = i - n + 1; j <= i; j++) ss += (v[j] - m) ** 2;
+  return Math.sqrt(ss / n);
 }
 
 export function bollinger(close: number[], n = 20, k = 2) {

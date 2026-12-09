@@ -3,7 +3,7 @@
 // Long and short: a short signal has its stop ABOVE the reference price and its target BELOW it. Shorts are paper
 // only (sell first, buy back later, with a modelled borrow fee); the Alpaca mirror skips them.
 import type { Candle } from '../../shared/types';
-import { ema, rsi, atr, sma, bollinger } from '../../shared/indicators';
+import { ema, rsi, atr, sma, stdAt } from '../../shared/indicators';
 import { tfMs, type Timeframe } from '../../shared/timeframes';
 
 export type Direction = 'long' | 'short';
@@ -32,7 +32,45 @@ export interface StrategyDef {
   minBars: number;
   /** Registry stage when first seeded: 'paper' trades on paper; 'research' is evaluated by A08 only until promoted. */
   seedStage?: 'paper' | 'research';
-  evaluate(bars: Candle[], p: Record<string, number>): StrategySignal | null;
+  /** Must be a pure function of (bars, p): the research engine caches signals per (bar, params) across folds and runs.
+   *  ctx: optional shared indicators for this exact window (see IndCtx); omitted, a fresh one is built. */
+  evaluate(bars: Candle[], p: Record<string, number>, ctx?: IndCtx): StrategySignal | null;
+}
+
+/**
+ * Indicators over ONE evaluation window, computed on first use and memoized. Live evaluation builds a fresh one per
+ * call. The research engine shares one per bar across every parameter set it tries, so work that does not depend on
+ * the parameter being varied (closes, RSI14, ATR14, volume SMA, Bollinger mid/sd, swing and N-bar extremes) is done
+ * once per bar instead of once per parameter set. Every value is the same indicator call on the same window as before,
+ * so results are bit-identical. Never share one across different windows.
+ */
+export class IndCtx {
+  private memo: Map<number, unknown>[] = []; // one map per indicator kind, keyed by period (no string keys per lookup)
+  private cs?: number[];
+  private vs?: number[];
+  constructor(readonly b: Candle[]) {}
+  private m<T>(kind: number, n: number, f: () => T): T {
+    const byN = (this.memo[kind] ??= new Map());
+    let v = byN.get(n) as T | undefined;
+    if (v === undefined) { v = f(); byN.set(n, v); }
+    return v;
+  }
+  get c(): number[] { return (this.cs ??= this.b.map((x) => x.c)); }
+  get v(): number[] { return (this.vs ??= this.b.map((x) => x.v)); }
+  ema(n: number): number[] { return this.m(1, n, () => ema(this.c, n)); }
+  rsi(n: number): number[] { return this.m(2, n, () => rsi(this.c, n)); }
+  atr(n: number): number[] { return this.m(3, n, () => atr(this.b.map((x) => x.h), this.b.map((x) => x.l), this.c, n)); }
+  volSma(n: number): number[] { return this.m(4, n, () => sma(this.v, n)); }
+  /** Bollinger middle band (the same running-sum SMA bollinger() uses) and the population sd at the LAST bar only:
+   *  band(k) = mid[last] ± k·sdLast, exactly as bollinger(c, n, k) computes it at that index. */
+  bbMid(n: number): number[] { return this.m(5, n, () => sma(this.c, n)); }
+  bbSdLast(n: number): number { return this.m(6, n, () => stdAt(this.c, n, this.b.length - 1)); }
+  /** Highest high / lowest low of the `n` bars before the last one. */
+  priorHigh(n: number): number { const i = this.b.length - 1; return this.m(7, n, () => Math.max(...this.b.slice(i - n, i).map((y) => y.h))); }
+  priorLow(n: number): number { const i = this.b.length - 1; return this.m(8, n, () => Math.min(...this.b.slice(i - n, i).map((y) => y.l))); }
+  /** Lowest low / highest high of the last 5 bars (swing stop). */
+  get swingLow(): number { return this.m(9, 5, () => Math.min(...this.b.slice(-5).map((y) => y.l))); }
+  get swingHigh(): number { return this.m(10, 5, () => Math.max(...this.b.slice(-5).map((y) => y.h))); }
 }
 
 const L = <T>(a: T[], k = 1) => a[a.length - k];
@@ -45,15 +83,16 @@ export const STRATEGIES: StrategyDef[] = [
     defaults: { fast: 20, slow: 50, rsiLo: 40, rsiHi: 62, atrMult: 1.5, rr: 2, maxBars: 24 },
     grid: { fast: [14, 20], slow: [50, 80], atrMult: [1.2, 1.5, 2], rr: [1.5, 2, 3] },
     minBars: 120,
-    evaluate(b, p) {
+    evaluate(b, p, ctx) {
       if (b.length < Math.max(p.slow + 10, 60)) return null;
-      const c = b.map((x) => x.c);
-      const ef = ema(c, p.fast), es = ema(c, p.slow), r = rsi(c, 14), a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14);
+      const k = ctx ?? new IndCtx(b);
+      const ef = k.ema(p.fast), es = k.ema(p.slow);
       const i = b.length - 1, x = b[i];
       if (!(ef[i] > es[i] && es[i] > es[i - 6])) return null;
       if (!(x.l <= ef[i] * 1.001 && x.c > ef[i] && x.c > x.o)) return null;
+      const r = k.rsi(14), a = k.atr(14);
       if (!(r[i] >= p.rsiLo && r[i] <= p.rsiHi)) return null;
-      const swing = Math.min(...b.slice(-5).map((y) => y.l));
+      const swing = k.swingLow;
       const stop = Math.min(swing, x.c - p.atrMult * a[i]);
       if (!(stop < x.c)) return null;
       return {
@@ -70,14 +109,15 @@ export const STRATEGIES: StrategyDef[] = [
     defaults: { lookback: 20, volMult: 2, atrMult: 1.5, rr: 2, maxBars: 18 },
     grid: { lookback: [20, 36], volMult: [1.5, 2, 3], atrMult: [1.2, 1.5, 2], rr: [1.5, 2, 3] },
     minBars: 60,
-    evaluate(b, p) {
+    evaluate(b, p, ctx) {
       if (b.length < p.lookback + 20) return null;
-      const c = b.map((x) => x.c), v = b.map((x) => x.v);
-      const a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14), vs = sma(v, 20);
+      const k = ctx ?? new IndCtx(b);
+      const v = k.v, vs = k.volSma(20);
       const i = b.length - 1, x = b[i];
-      const priorHigh = Math.max(...b.slice(i - p.lookback, i).map((y) => y.h));
+      const priorHigh = k.priorHigh(p.lookback);
       const range = x.h - x.l;
       if (!(x.c > priorHigh && v[i] > p.volMult * vs[i - 1] && range > 0 && (x.c - x.l) / range >= 0.7)) return null;
+      const a = k.atr(14);
       const stop = x.c - p.atrMult * a[i];
       return {
         direction: 'long', ref: x.c, stop, target: x.c + p.rr * (x.c - stop), maxBars: p.maxBars, barTime: x.t,
@@ -93,19 +133,23 @@ export const STRATEGIES: StrategyDef[] = [
     defaults: { n: 20, k: 2.5, rsiMax: 25, atrMult: 1.2, maxBars: 12 },
     grid: { k: [2, 2.5, 3], rsiMax: [20, 25, 30], atrMult: [1, 1.2, 1.5] },
     minBars: 60,
-    evaluate(b, p) {
+    evaluate(b, p, ctx) {
       if (b.length < 40) return null;
-      const c = b.map((x) => x.c);
-      const bb = bollinger(c, p.n, p.k), r = rsi(c, 14), a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14);
+      const k = ctx ?? new IndCtx(b);
+      const mid = k.bbMid(p.n);
       const i = b.length - 1, x = b[i];
-      if (!(x.c < bb.lower[i] && r[i] < p.rsiMax)) return null;
+      const lower = mid[i] - p.k * k.bbSdLast(p.n); // = bollinger(c, n, k).lower[i]
+      if (!(x.c < lower)) return null;
+      const r = k.rsi(14);
+      if (!(r[i] < p.rsiMax)) return null;
+      const a = k.atr(14);
       const stop = x.c - p.atrMult * a[i];
-      const target = bb.mid[i];
+      const target = mid[i];
       if (!(target > x.c && stop < x.c)) return null;
       return {
         direction: 'long', ref: x.c, stop, target, maxBars: p.maxBars, barTime: x.t,
-        rationale: `Close ${x.c} below lower band ${bb.lower[i].toFixed(4)} (k=${p.k}); RSI ${r[i].toFixed(1)}; target mid band.`,
-        evidence: [{ fact: 'BB lower', value: bb.lower[i] }, { fact: 'BB mid', value: bb.mid[i] }, { fact: 'RSI14', value: r[i] }],
+        rationale: `Close ${x.c} below lower band ${lower.toFixed(4)} (k=${p.k}); RSI ${r[i].toFixed(1)}; target mid band.`,
+        evidence: [{ fact: 'BB lower', value: lower }, { fact: 'BB mid', value: mid[i] }, { fact: 'RSI14', value: r[i] }],
       };
     },
   },
@@ -117,15 +161,16 @@ export const STRATEGIES: StrategyDef[] = [
     defaults: { fast: 20, slow: 50, rsiLo: 38, rsiHi: 60, atrMult: 1.5, rr: 2, maxBars: 24 },
     grid: { fast: [14, 20], slow: [50, 80], atrMult: [1.2, 1.5, 2], rr: [1.5, 2, 3] },
     minBars: 120,
-    evaluate(b, p) {
+    evaluate(b, p, ctx) {
       if (b.length < Math.max(p.slow + 10, 60)) return null;
-      const c = b.map((x) => x.c);
-      const ef = ema(c, p.fast), es = ema(c, p.slow), r = rsi(c, 14), a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14);
+      const k = ctx ?? new IndCtx(b);
+      const ef = k.ema(p.fast), es = k.ema(p.slow);
       const i = b.length - 1, x = b[i];
       if (!(ef[i] < es[i] && es[i] < es[i - 6])) return null;
       if (!(x.h >= ef[i] * 0.999 && x.c < ef[i] && x.c < x.o)) return null;
+      const r = k.rsi(14), a = k.atr(14);
       if (!(r[i] >= p.rsiLo && r[i] <= p.rsiHi)) return null;
-      const swing = Math.max(...b.slice(-5).map((y) => y.h));
+      const swing = k.swingHigh;
       const stop = Math.max(swing, x.c + p.atrMult * a[i]);
       if (!(stop > x.c)) return null;
       return {
@@ -142,14 +187,15 @@ export const STRATEGIES: StrategyDef[] = [
     defaults: { lookback: 20, volMult: 2, atrMult: 1.5, rr: 2, maxBars: 18 },
     grid: { lookback: [20, 36], volMult: [1.5, 2, 3], atrMult: [1.2, 1.5, 2], rr: [1.5, 2, 3] },
     minBars: 60,
-    evaluate(b, p) {
+    evaluate(b, p, ctx) {
       if (b.length < p.lookback + 20) return null;
-      const c = b.map((x) => x.c), v = b.map((x) => x.v);
-      const a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14), vs = sma(v, 20);
+      const k = ctx ?? new IndCtx(b);
+      const v = k.v, vs = k.volSma(20);
       const i = b.length - 1, x = b[i];
-      const priorLow = Math.min(...b.slice(i - p.lookback, i).map((y) => y.l));
+      const priorLow = k.priorLow(p.lookback);
       const range = x.h - x.l;
       if (!(x.c < priorLow && v[i] > p.volMult * vs[i - 1] && range > 0 && (x.h - x.c) / range >= 0.7)) return null;
+      const a = k.atr(14);
       const stop = x.c + p.atrMult * a[i];
       return {
         direction: 'short', ref: x.c, stop, target: x.c - p.rr * (stop - x.c), maxBars: p.maxBars, barTime: x.t,
@@ -165,19 +211,23 @@ export const STRATEGIES: StrategyDef[] = [
     defaults: { n: 20, k: 2.5, rsiMin: 75, atrMult: 1.2, maxBars: 12 },
     grid: { k: [2, 2.5, 3], rsiMin: [70, 75, 80], atrMult: [1, 1.2, 1.5] },
     minBars: 60,
-    evaluate(b, p) {
+    evaluate(b, p, ctx) {
       if (b.length < 40) return null;
-      const c = b.map((x) => x.c);
-      const bb = bollinger(c, p.n, p.k), r = rsi(c, 14), a = atr(b.map((x) => x.h), b.map((x) => x.l), c, 14);
+      const k = ctx ?? new IndCtx(b);
+      const mid = k.bbMid(p.n);
       const i = b.length - 1, x = b[i];
-      if (!(x.c > bb.upper[i] && r[i] > p.rsiMin)) return null;
+      const upper = mid[i] + p.k * k.bbSdLast(p.n); // = bollinger(c, n, k).upper[i]
+      if (!(x.c > upper)) return null;
+      const r = k.rsi(14);
+      if (!(r[i] > p.rsiMin)) return null;
+      const a = k.atr(14);
       const stop = x.c + p.atrMult * a[i];
-      const target = bb.mid[i];
+      const target = mid[i];
       if (!(target < x.c && stop > x.c)) return null;
       return {
         direction: 'short', ref: x.c, stop, target, maxBars: p.maxBars, barTime: x.t,
-        rationale: `Close ${x.c} above upper band ${bb.upper[i].toFixed(4)} (k=${p.k}); RSI ${r[i].toFixed(1)}; target mid band.`,
-        evidence: [{ fact: 'BB upper', value: bb.upper[i] }, { fact: 'BB mid', value: bb.mid[i] }, { fact: 'RSI14', value: r[i] }],
+        rationale: `Close ${x.c} above upper band ${upper.toFixed(4)} (k=${p.k}); RSI ${r[i].toFixed(1)}; target mid band.`,
+        evidence: [{ fact: 'BB upper', value: upper }, { fact: 'BB mid', value: mid[i] }, { fact: 'RSI14', value: r[i] }],
       };
     },
   },

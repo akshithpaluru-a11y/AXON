@@ -119,7 +119,12 @@ function summarize(rows: Pick<Row, 'status' | 'ret'>[]): Stats {
 
 /** Walk-forward results pooled across coins: the latest run per instrument in the last 14 days. */
 export function pooledResearch(strategyId: string) {
-  const rows = getDb().query(`SELECT instrument, result FROM backtests WHERE strategy_id=? AND kind='walkforward' AND ts > ? ORDER BY ts DESC`)
+  // Only the newest walk-forward per coin, newest coin first (the order the sums were always added in). The backtests_latest
+  // index finds each coin's latest row without reading the older ~5 KB result blobs, which used to be parsed and discarded.
+  const rows = getDb().query(`SELECT b.instrument, b.result FROM backtests b
+      JOIN (SELECT instrument, MAX(ts) AS mts FROM backtests WHERE strategy_id=?1 AND kind='walkforward' AND ts > ?2 GROUP BY instrument) m
+        ON b.strategy_id=?1 AND b.kind='walkforward' AND b.instrument IS m.instrument AND b.ts=m.mts
+      ORDER BY m.mts DESC`)
     .all(strategyId, now() - 14 * 86_400_000) as { instrument: string; result: string }[];
   const seen = new Set<string>();
   let trades = 0, gp = 0, gl = 0;

@@ -87,7 +87,39 @@ const MIGRATIONS: string[] = [
   CREATE INDEX shadow_ts ON shadow_trades(ts);
   CREATE INDEX shadow_strategy ON shadow_trades(strategy_id, status);
   `,
+  // 4: indexes for polled queries that otherwise read the whole table, so their cost grew with history:
+  //  - the dashboard's newest-first job history (the per-agent query already uses jobs_agent)
+  //  - the Alpaca mirror's 2 s poll reads only its open rows (the WHERE text must match OPEN_BROKER_ROWS exactly)
+  //  - the latest walk-forward per (strategy, coin) for pooled research (A08 every 5 min, BOT page every 30 s)
+  `
+  CREATE INDEX jobs_started ON agent_jobs(started_at);
+  CREATE INDEX broker_orders_open ON broker_orders(broker, ts) WHERE (status IS NULL OR status NOT IN ('filled','canceled','expired','rejected','replaced','done_for_day','skipped','error'));
+  CREATE INDEX backtests_latest ON backtests(strategy_id, kind, instrument, ts);
+  `,
 ];
+
+/** Non-terminal broker_orders rows. Identical text to the broker_orders_open index's WHERE, so SQLite uses that index. */
+export const OPEN_BROKER_ROWS = `(status IS NULL OR status NOT IN ('filled','canceled','expired','rejected','replaced','done_for_day','skipped','error'))`;
+
+/** Retention for pure logs and caches. Nothing trading, risk, research or the dashboard reads is older than this: the UI
+ *  shows the latest 1000 jobs at most (about 4 hours); research reads at most 30 days of 5m/15m and 120 days of 1h. */
+export const RETENTION = { agentJobsDays: 7, candleDays: { '5m': 35, '15m': 35, '1h': 125 } as Record<string, number> };
+
+/** Delete expired job records and cached research candles. Freed pages are reused, so the file stops growing. */
+export function pruneHistory(t = Date.now()) {
+  const d = getDb();
+  const DAY = 86_400_000;
+  let jobs = 0; // per agent, so each delete is a range scan on jobs_agent (agent, started_at)
+  for (const { agent } of d.query('SELECT DISTINCT agent FROM agent_jobs').all() as { agent: string }[]) {
+    jobs += d.query('DELETE FROM agent_jobs WHERE agent=? AND started_at < ?').run(agent, t - RETENTION.agentJobsDays * DAY).changes;
+  }
+  let candles = 0;
+  for (const { instrument, tf } of d.query('SELECT DISTINCT instrument, tf FROM candles_cache').all() as { instrument: string; tf: string }[]) {
+    const days = RETENTION.candleDays[tf];
+    if (days) candles += d.query('DELETE FROM candles_cache WHERE instrument=? AND tf=? AND t < ?').run(instrument, tf, t - days * DAY).changes;
+  }
+  return { jobs, candles };
+}
 
 export type DB = Database;
 let db: Database | null = null;

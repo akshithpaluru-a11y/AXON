@@ -8,10 +8,21 @@ import { health } from '../market/health';
 import { L2Book, krakenChecksum } from '../market/book';
 import { WsClient } from './ws';
 
-// AXON_KRAKEN_BOOKS=0 skips the depth-25 book feed (~85% of all inbound messages). Trading uses only Kraken's price
-// (cross-venue deviation); the book is for the terminal's Kraken views. The cloud deployment turns it off to save CPU.
-const BOOKS = process.env.AXON_KRAKEN_BOOKS !== '0';
-const h = health('kraken', 15_000, BOOKS ? 'Kraken Spot WS v2 (ticker, trade, book depth 25 + checksum)' : 'Kraken Spot WS v2 (ticker, trade; book feed off: AXON_KRAKEN_BOOKS=0)');
+// AXON_KRAKEN_BOOKS picks the coins that get the depth-25 book feed. For all 16 coins that feed is ~1,100 messages/s
+// (~85% of all inbound messages; measured 7.4% of a core just to receive and parse, before book upkeep and checksums).
+// Trading never reads Kraken's book: it uses Coinbase's book and Kraken's ticker price (cross-venue deviation). The book
+// feeds the terminal's Kraken depth views and the BTC liquidity heatmap, so the default is BTC only.
+// Values: a comma list of coins (default "BTC"), "all" for every coin, "0" for none.
+export const KRAKEN_BOOK_ASSETS = parseBookAssets(process.env.AXON_KRAKEN_BOOKS);
+export function parseBookAssets(v: string | undefined): string[] {
+  const s = (v ?? 'BTC').trim();
+  if (s === '0' || s === '' || /^(off|none)$/i.test(s)) return [];
+  if (/^(1|all)$/i.test(s)) return ASSETS.map((a) => a.id);
+  return s.split(',').map((x) => x.trim().toUpperCase()).filter((x) => ASSETS.some((a) => a.id === x));
+}
+const BOOKS = KRAKEN_BOOK_ASSETS.length > 0;
+const bookSymbols = KRAKEN_BOOK_ASSETS.map((a) => `${a}/USD`);
+const h = health('kraken', 15_000, BOOKS ? `Kraken Spot WS v2 (ticker, trade; book depth 25 + checksum for ${KRAKEN_BOOK_ASSETS.length === ASSETS.length ? 'all coins' : KRAKEN_BOOK_ASSETS.join(', ')})` : 'Kraken Spot WS v2 (ticker, trade; book feed off: AXON_KRAKEN_BOOKS=0)');
 const books = new Map<string, L2Book>();
 const precision = new Map<string, { price: number; qty: number }>();
 let client: WsClient | null = null;
@@ -42,7 +53,7 @@ export async function startKraken() {
       const symbol = symbols();
       send({ method: 'subscribe', params: { channel: 'ticker', symbol } });
       send({ method: 'subscribe', params: { channel: 'trade', symbol, snapshot: false } });
-      if (BOOKS) send({ method: 'subscribe', params: { channel: 'book', symbol, depth: 25 } });
+      if (BOOKS) send({ method: 'subscribe', params: { channel: 'book', symbol: bookSymbols, depth: 25 } });
     },
     onMessage: handle,
     // publish the invalidation so no consumer keeps treating the last snapshot as a live book

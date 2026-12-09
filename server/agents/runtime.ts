@@ -27,6 +27,15 @@ export interface AgentCtx { agent: AgentRuntime; assets: string[]; task: string 
 
 export interface AgentConfig { intervalMs: number | null; assets: string[]; paused: boolean; permittedStrategies?: string[] }
 
+/** Job records are a log: if writing one fails (for example the disk is full), warn and carry on instead of letting the
+ *  error escape the scheduler as an unhandled rejection, which would exit the process and crash-loop it under launchd. */
+let recordWarnedAt = 0;
+function record(write: () => unknown) {
+  try { write(); } catch (e) {
+    if (now() - recordWarnedAt > 60_000) { recordWarnedAt = now(); log('warn', 'runtime', `job record not saved: ${(e as Error).message}`); }
+  }
+}
+
 export class AgentRuntime {
   status: AgentStatus = 'idle';
   activeTask: string | null = null;
@@ -73,7 +82,7 @@ export class AgentRuntime {
     this.activeTask = task;
     this.lastHeartbeat = started;
     const db = getDb();
-    db.query('INSERT INTO agent_jobs (id, agent, started_at, status, task) VALUES (?,?,?,?,?)').run(id, this.def.id, started, 'running', task);
+    record(() => db.query('INSERT INTO agent_jobs (id, agent, started_at, status, task) VALUES (?,?,?,?,?)').run(id, this.def.id, started, 'running', task));
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const res = await Promise.race([
@@ -85,7 +94,7 @@ export class AgentRuntime {
       this.runs++;
       this.signals += res.signals ?? 0;
       this.lastTask = { task, summary: res.summary, at: now(), ok: true };
-      db.query('UPDATE agent_jobs SET ended_at=?, status=?, summary=?, duration_ms=?, outputs=? WHERE id=?').run(now(), 'ok', res.summary, ms, j(res.outputs ?? null), id);
+      record(() => db.query('UPDATE agent_jobs SET ended_at=?, status=?, summary=?, duration_ms=?, outputs=? WHERE id=?').run(now(), 'ok', res.summary, ms, j(res.outputs ?? null), id));
       agentBus.emit('job', { agent: this.def.id, task, ok: true, summary: res.summary, ms, ts: now() });
       this.status = 'idle';
       return res;
@@ -97,7 +106,7 @@ export class AgentRuntime {
       this.errorLog.push({ ts: now(), error: msg });
       if (this.errorLog.length > 50) this.errorLog.shift();
       this.lastTask = { task, summary: `error: ${msg}`, at: now(), ok: false };
-      db.query('UPDATE agent_jobs SET ended_at=?, status=?, error=?, duration_ms=? WHERE id=?').run(now(), 'error', msg, ms, id);
+      record(() => db.query('UPDATE agent_jobs SET ended_at=?, status=?, error=?, duration_ms=? WHERE id=?').run(now(), 'error', msg, ms, id));
       agentBus.emit('job', { agent: this.def.id, task, ok: false, summary: msg, ms, ts: now() });
       log('warn', this.def.id, `${task}: ${msg}`);
       this.status = 'error';

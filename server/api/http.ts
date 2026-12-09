@@ -28,7 +28,9 @@ function allowMutation() {
   return true;
 }
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body, (_, v) => (typeof v === 'number' && !Number.isFinite(v) ? null : v)), {
+// No replacer: JSON.stringify already writes NaN and ±Infinity as null (identical bytes), and a replacer function is
+// called for every key and value, which made each response 2-6x slower to serialize.
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
 });
 

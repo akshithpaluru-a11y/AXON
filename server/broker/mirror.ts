@@ -14,7 +14,7 @@
 //    reason) any coin the account already held from outside AXON.
 //  - on startup it cancels open orders it placed (client id "axon-…") and flattens coins it opened that AXON no
 //    longer holds. It never touches other orders or positions.
-import { getDb, audit } from '../core/db';
+import { getDb, audit, OPEN_BROKER_ROWS } from '../core/db';
 import { log, now, uid } from '../core/util';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
 import { entryTtlMs } from '../trading/strategies';
@@ -25,7 +25,7 @@ import {
 export { floorTo, ceilTo, fmtTo };
 
 export const BROKER = 'alpaca-paper';
-const TERMINAL = new Set(['filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day', 'skipped', 'error']);
+export const TERMINAL = new Set(['filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day', 'skipped', 'error']);
 export type MirrorState = 'off' | 'no_keys' | 'refused' | 'connecting' | 'ready' | 'error';
 interface Rules { tradable: boolean; minQty: number; qtyInc: number; pxInc: number }
 interface Row {
@@ -163,7 +163,9 @@ export class AlpacaMirror {
 
   // ---------- local records ----------
   private openRows(symbol?: string): Row[] {
-    const rows = getDb().query(`SELECT * FROM broker_orders WHERE broker=? ${symbol ? 'AND symbol=?' : ''} ORDER BY ts`).all(...(symbol ? [BROKER, symbol] : [BROKER])) as Row[];
+    // SQL pre-filters to non-terminal rows through the broker_orders_open partial index, so the 2 s poll costs the same with
+    // 10 rows of history or 30,000; the JS filter stays the definition of "open" (a test checks both lists match).
+    const rows = getDb().query(`SELECT * FROM broker_orders WHERE broker=? AND ${OPEN_BROKER_ROWS} ${symbol ? 'AND symbol=?' : ''} ORDER BY ts`).all(...(symbol ? [BROKER, symbol] : [BROKER])) as Row[];
     return rows.filter((r) => !TERMINAL.has(r.status));
   }
   private symbolRow(symbol: string) { return getDb().query('SELECT * FROM broker_symbols WHERE broker=? AND symbol=?').get(BROKER, symbol) as SymRow | null; }

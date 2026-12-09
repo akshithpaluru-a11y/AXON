@@ -14,7 +14,7 @@
 // Historical results are research evidence only, never a guarantee of future performance.
 import type { Candle } from '../../shared/types';
 import { tradeStats, maxDrawdown, sharpe, sortino, bootstrapFinalReturn, simpleReturns } from '../../shared/stats';
-import type { StrategyDef } from './strategies';
+import { IndCtx, type StrategyDef, type StrategySignal } from './strategies';
 import { EXEC, borrowFee } from './exec-config';
 
 export const WINDOW = 300; // identical trailing window used live (orchestrator) and in research
@@ -38,7 +38,11 @@ export interface BtResult {
   config: { orderStyle: 'market' | 'limit'; takerFee: number; makerFee: number; slippageBps: number };
 }
 
-export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, number>, cfg: BtConfig = DEFAULT_BT, startIdx = 0, endIdx = bars.length): BtResult {
+/** Signals already computed for one parameter set, indexed by bar. A signal at bar i is a pure function of the trailing
+ *  window ending at i and the parameters, so it can be reused across folds and runs on the same bars. */
+export type SignalCache = (StrategySignal | null | undefined)[];
+
+export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, number>, cfg: BtConfig = DEFAULT_BT, startIdx = 0, endIdx = bars.length, sigs?: SignalCache): BtResult {
   const trades: BtTrade[] = [];
   const missed: { t: number; limit: number }[] = [];
   const equity: { t: number; e: number }[] = [];
@@ -101,8 +105,11 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
     }
     // 3) evaluate the strategy on CLOSED bars up to and including i; act from the next bar
     if (!pos && !pending) {
-      const window = bars.slice(Math.max(0, i + 1 - WINDOW), i + 1);
-      const sig = s.evaluate(window, params);
+      let sig = sigs?.[i];
+      if (sig === undefined) {
+        sig = s.evaluate(bars.slice(Math.max(0, i + 1 - WINDOW), i + 1), params);
+        if (sigs) sigs[i] = sig;
+      }
       pending = sig ? { ...sig, limit: b.c, expiresIdx: i + ttl } : null;
     }
     const mark = pos ? (pos.short ? -1 : 1) * pos.qty * b.c : 0;
@@ -164,6 +171,17 @@ export function walkForward(bars: Candle[], s: StrategyDef, folds = 4, cfg: BtCo
   const testLen = Math.floor(n / (folds + 1));
   const results: any[] = [];
   const combos = [...grid(s.grid, s.defaults)];
+  // Every in-sample run of every combo evaluates the same bars [minBars, last trainEnd), and a signal is a pure function
+  // of (window, params). So signals are computed once per (bar, combo) up front, with one shared indicator context per
+  // bar (RSI, ATR, EMAs, bands are computed once per bar, not once per combo per fold). Later bars (the last fold's
+  // out-of-sample stretch, best combo only) are evaluated on demand and cached the same way.
+  const cache = new Map<Record<string, number>, SignalCache>(combos.map((p) => [p, new Array(n)]));
+  const sigTables = combos.map((p) => cache.get(p)!);
+  for (let i = s.minBars, end = testLen * folds; i < end; i++) {
+    const window = bars.slice(Math.max(0, i + 1 - WINDOW), i + 1);
+    const ctx = new IndCtx(window);
+    for (let c = 0; c < combos.length; c++) sigTables[c][i] = s.evaluate(window, combos[c], ctx);
+  }
   const oosTrades: BtTrade[] = [];
   let oosMissed = 0;
   for (let f = 0; f < folds; f++) {
@@ -171,11 +189,11 @@ export function walkForward(bars: Candle[], s: StrategyDef, folds = 4, cfg: BtCo
     const testEnd = f === folds - 1 ? n : trainEnd + testLen;
     let best: { params: Record<string, number>; score: number; is: BtResult } | null = null;
     for (const p of combos) {
-      const r = backtest(bars, s, p, cfg, 0, trainEnd);
+      const r = backtest(bars, s, p, cfg, 0, trainEnd, cache.get(p));
       const score = r.metrics.trades >= 8 ? r.metrics.expectancy : -Infinity;
       if (!best || score > best.score) best = { params: p, score, is: r };
     }
-    const oos = backtest(bars, s, best!.params, cfg, Math.max(0, trainEnd - WINDOW), testEnd);
+    const oos = backtest(bars, s, best!.params, cfg, Math.max(0, trainEnd - WINDOW), testEnd, cache.get(best!.params));
     const oosOnly = oos.trades.filter((t) => t.entryT >= bars[trainEnd].t);
     oosTrades.push(...oosOnly);
     oosMissed += oos.missed.filter((m) => m.t >= bars[trainEnd].t).length;

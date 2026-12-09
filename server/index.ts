@@ -1,6 +1,6 @@
 // AXON server entry. Starts the local HTTP/WS server first so the loading screen can watch the real boot
 // sequence, then brings up storage, feeds, history, agents and the research sandbox.
-import { openDb, getDb } from './core/db';
+import { openDb, getDb, pruneHistory } from './core/db';
 import { log, now } from './core/util';
 import { INSTRUMENTS, ASSET_IDS, primaryId } from './core/registry';
 import { boot, waitFor } from './boot';
@@ -13,7 +13,7 @@ import './api/routes-perf';
 import { startReviews } from './trading/review';
 import { hub } from './market/hub';
 import { startCoinbase } from './adapters/coinbase';
-import { startKraken, krakenStats } from './adapters/kraken';
+import { startKraken, krakenStats, KRAKEN_BOOK_ASSETS } from './adapters/kraken';
 import { startBinanceUS } from './adapters/binanceus';
 import { startKrakenFutures, perps } from './adapters/krakenfut';
 import { startMacro, macro } from './adapters/macro';
@@ -111,12 +111,12 @@ async function main() {
       return ok ? ['ok', `live; ${n} books, BTC ${hub.tickers.get('coinbase:BTC-USD')?.last}`] : ['fail', 'no ticker/book within 20s'];
     }),
     boot.run('kraken', async () => {
-      if (process.env.AXON_KRAKEN_BOOKS === '0') {
+      if (!KRAKEN_BOOK_ASSETS.length) {
         const ok = await waitFor(() => !!hub.tickers.get('kraken:BTC/USD')?.last, 25_000);
         return ok ? ['ok', 'live (ticker + trades; book feed off to save CPU)'] : ['warn', 'no ticker within 25s'];
       }
       const ok = await waitFor(() => krakenStats.checksumOk > 0, 25_000);
-      return ok ? ['ok', `live; ${krakenStats.checksumOk} checksums verified, ${krakenStats.checksumFail} mismatches`] : ['warn', 'no verified book within 25s'];
+      return ok ? ['ok', `live; books for ${KRAKEN_BOOK_ASSETS.join(', ')}; ${krakenStats.checksumOk} checksums verified, ${krakenStats.checksumFail} mismatches`] : ['warn', 'no verified book within 25s'];
     }),
     boot.run('binanceus', async () => {
       const ok = await waitFor(() => !!hub.tickers.get('binanceus:BTCUSD')?.last, 20_000);
@@ -195,6 +195,13 @@ async function main() {
   boot.setStatus('live', 'blocked', 'Not implemented in this build. Paper trading only.');
   boot.finish();
   setInterval(() => paper.snapshotEquity(), 60_000);
+  // Bounded growth for pure logs and caches (agent job records, research candle cache); see RETENTION in core/db.
+  const prune = () => {
+    try { const r = pruneHistory(); if (r.jobs || r.candles) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles`); }
+    catch (e) { log('warn', 'db', `retention: ${(e as Error).message}`); }
+  };
+  prune();
+  setInterval(prune, 3600_000);
   log('info', 'boot', `ready in ${now() - boot.startedAt}ms`);
 }
 

@@ -8,6 +8,7 @@ import { allHealth } from '../market/health';
 import { depthWithin } from '../market/book';
 import { footprint, heatmap } from '../market/flow';
 import { perps, perpHistory, fundingHistory } from '../adapters/krakenfut';
+import { KRAKEN_BOOK_ASSETS } from '../adapters/kraken';
 import { macro } from '../adapters/macro';
 import { shared } from '../agents/state';
 import { recentNews, newsStats, FEEDS } from '../agents/news';
@@ -49,7 +50,8 @@ get('/tickers', () => {
 get('/book', (_r, _p, url) => {
   const i = inst(q(url, 'id'));
   const b = hub.books.get(i.id);
-  if (!b) return { id: i.id, available: false, reason: i.venue === 'binanceus' ? 'Binance.US book not subscribed (ticker+trades only)' : 'no book received yet' };
+  if (!b) return { id: i.id, available: false, reason: i.venue === 'binanceus' ? 'Binance.US book not subscribed (ticker+trades only)'
+    : i.venue === 'kraken' && !KRAKEN_BOOK_ASSETS.includes(i.asset) ? `Kraken book feed is on for ${KRAKEN_BOOK_ASSETS.join(', ') || 'no coins'} only, to save CPU (AXON_KRAKEN_BOOKS=all turns on every coin)` : 'no book received yet' };
   const n = qn(url, 'depth', 50, 1, 200);
   return { id: i.id, available: true, ts: b.ts, age: now() - b.ts, valid: b.valid, reason: b.reason, bids: b.bids.slice(0, n), asks: b.asks.slice(0, n), depth: { '10bps': depthWithin(b, 10), '50bps': depthWithin(b, 50), '100bps': depthWithin(b, 100) } };
 });
