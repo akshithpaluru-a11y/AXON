@@ -62,6 +62,28 @@ describe('risk gate', () => {
     const d = evaluateRisk(intent({ purpose: 'exit', side: 'sell', clientOrderId: 'ax-exit' }), state({ killed: true }), DEFAULT_POLICY);
     expect(d.approved).toBe(true);
   });
+  test('the spread limit widens with a wide stop, never past the ceiling, and not at all by default', () => {
+    const pol = { ...DEFAULT_POLICY, maxSpreadStopFrac: 0.05, maxSpreadBpsCeiling: 50 };
+    const wide = intent({ stop: 96, target: 112 }); // 4% stop: limit 5% of 400 bps = 20 bps
+    const b18 = { book: book(99.91, 100.09) as any }; // 18 bps
+    expect(failed(evaluateRisk(wide, state(b18), DEFAULT_POLICY))).toContain('spread');
+    expect(failed(evaluateRisk(wide, state(b18), pol))).not.toContain('spread');
+    expect(failed(evaluateRisk(intent(), state(b18), pol))).toContain('spread'); // 2% stop: 10 bps < 12, so 12 holds
+    const huge = intent({ stop: 70, target: 200 }); // 30% stop would allow 150 bps; the ceiling holds it at 50
+    expect(failed(evaluateRisk(huge, state({ book: book(99.7, 100.3) as any }), pol))).toContain('spread'); // 60 bps
+  });
+  test('an order too big for the book shrinks to fit when enough is left, and is refused when not', () => {
+    const thin = { book: book(99.99, 100.01, 5) as any }; // ~$10k within 50 bps a side; normal size is $15k
+    expect(failed(evaluateRisk(intent(), state(thin), DEFAULT_POLICY))).toContain('book_participation'); // default: never shrink
+    const d = evaluateRisk(intent(), state(thin), { ...DEFAULT_POLICY, maxBookParticipation: 0.25, minBookFitFrac: 0.1 });
+    expect(d.approved).toBe(true);
+    expect(d.checks.find((c) => c.name === 'book_fit')?.pass).toBe(true);
+    expect(d.notional).toBeLessThan(0.25 * 10_010 + 1); // 25% of the asks it takes
+    expect(d.qty).toBeLessThan(150);
+    const tooThin = evaluateRisk(intent(), state(thin), { ...DEFAULT_POLICY, maxBookParticipation: 0.25, minBookFitFrac: 0.5 });
+    expect(failed(tooThin)).toContain('book_participation');
+    expect(tooThin.checks.some((c) => c.name === 'book_fit')).toBe(false);
+  });
   test('gate is a pure function: same inputs, same decision', () => {
     const a = evaluateRisk(intent(), state(), DEFAULT_POLICY), b = evaluateRisk(intent(), state(), DEFAULT_POLICY);
     expect(a).toEqual(b);

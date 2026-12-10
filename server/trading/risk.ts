@@ -16,8 +16,11 @@ export interface RiskPolicy {
   maxDailyLossPct: number;        // halt new entries after this realized+unrealized daily loss
   maxDrawdownPct: number;         // halt new entries beyond this drawdown from peak equity
   maxSpreadBps: number;
+  maxSpreadStopFrac: number;      // the spread limit widens to this fraction of the stop distance (wide-stop trades), ...
+  maxSpreadBpsCeiling: number;    // ... but never past this many bps
   maxSlippageBps: number;         // estimated book-walk slippage vs mid
   maxBookParticipation: number;   // order notional / visible depth on the side within 50 bps
+  minBookFitFrac: number;         // an entry too big for the book shrinks to fit if at least this fraction of it is left (1 = never shrink)
   maxQuoteAgeMs: number;
   signalTtlMs: number;
   cooldownMs: number;             // per instrument after an exit
@@ -31,7 +34,7 @@ export interface RiskPolicy {
 export const DEFAULT_POLICY: RiskPolicy = {
   maxOpenPositions: 5, riskPerTradePct: 0.005, maxPositionPct: 0.15, maxAssetPct: 0.15, maxGrossExposurePct: 0.6,
   maxCorrelatedPct: 0.35, corrThreshold: 0.8, maxCorrelatedSameSide: 2, maxDailyLossPct: 0.02, maxDrawdownPct: 0.08, maxSpreadBps: 12,
-  maxSlippageBps: 15, maxBookParticipation: 0.1, maxQuoteAgeMs: 5000, signalTtlMs: 90_000, cooldownMs: 15 * 60_000,
+  maxSpreadStopFrac: 0, maxSpreadBpsCeiling: 50, maxSlippageBps: 15, maxBookParticipation: 0.1, minBookFitFrac: 1, maxQuoteAgeMs: 5000, signalTtlMs: 90_000, cooldownMs: 15 * 60_000,
   maxOrdersPerHour: 10, maxCostToTarget: 0.35, leverage: 1, limitEntryTtlMs: 120_000, allowShort: 1,
 };
 
@@ -95,6 +98,7 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
   add('data_freshness', age <= p.maxQuoteAgeMs, `book age ${Math.round(age)}ms`, age, p.maxQuoteAgeMs);
 
   let qty = 0, notional = 0, estFill: number | null = null, slipBps: number | null = null;
+  let spreadCap = p.maxSpreadBps, spreadWhy = '';
   if (!isExit) {
     add('strategy_approved', s.strategyApproved, s.strategyApproved ? 'strategy approved for paper' : 'strategy not approved for this mode');
     add('signal_ttl', s.now - intent.createdAt <= p.signalTtlMs, `signal age ${Math.round((s.now - intent.createdAt) / 1000)}s`, s.now - intent.createdAt, p.signalTtlMs);
@@ -118,6 +122,25 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
       const byNotional = (s.equity * p.maxPositionPct * p.leverage) / intent.refPrice;
       qty = Math.min(byRisk, byNotional) * m; // the adaptive multiplier scales the final size (m ≤ 1)
       notional = qty * intent.refPrice;
+      // A wide stop makes a wide spread cheap: on a 4% stop, 20 bps of spread is 5% of the risk. The limit widens with
+      // the stop (maxSpreadStopFrac of it, never past maxSpreadBpsCeiling); a tight-stop trade keeps maxSpreadBps.
+      const stopBps = (stopDist / intent.refPrice) * 1e4;
+      const wide = Math.min(p.maxSpreadBpsCeiling, p.maxSpreadStopFrac * stopBps);
+      if (wide > spreadCap) { spreadCap = wide; spreadWhy = ` (limit ${wide.toFixed(1)} bps: ${(p.maxSpreadStopFrac * 100).toFixed(0)}% of the ${(stopBps / 100).toFixed(1)}% stop)`; }
+      // A thin book: an order bigger than maxBookParticipation of the depth it meets would not fill as modelled. Rather
+      // than refuse the trade, shrink it to fit (like adaptive_size, this can only shrink risk), unless less than
+      // minBookFitFrac of the normal size is left; then book_participation below refuses it as before.
+      if (bookOk && book && qty > 0) {
+        const mid0 = (book.bids[0].p + book.asks[0].p) / 2;
+        const lv = (intent.side === 'buy') === (intent.orderType === 'limit') ? book.bids : book.asks; // limit joins its side, market takes the other
+        const depth = lv.filter((l) => Math.abs(l.p - mid0) / mid0 <= 0.005).reduce((a, l) => a + l.p * l.s, 0);
+        const fit = (p.maxBookParticipation * depth) / intent.refPrice;
+        if (fit < qty && fit >= qty * p.minBookFitFrac) {
+          add('book_fit', true, `order shrunk to ${((fit / qty) * 100).toFixed(0)}% of normal size to fit the book (${(p.maxBookParticipation * 100).toFixed(0)}% of $${Math.round(depth)} within 50 bps)`, fit / qty, 1);
+          qty = fit * (1 - 1e-9);
+          notional = qty * intent.refPrice;
+        }
+      }
     }
     const assetExp = s.positions.filter((x) => x.asset === intent.asset).reduce((a, x) => a + x.notional, 0);
     add('asset_concentration', (assetExp + notional) / s.equity <= p.maxAssetPct + 1e-9, `asset exposure ${(((assetExp + notional) / s.equity) * 100).toFixed(1)}%`, (assetExp + notional) / s.equity, p.maxAssetPct);
@@ -134,7 +157,7 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
   if (bookOk && book) {
     const mid = (book.bids[0].p + book.asks[0].p) / 2;
     const spread = ((book.asks[0].p - book.bids[0].p) / mid) * 1e4;
-    add('spread', spread <= p.maxSpreadBps || isExit, `spread ${spread.toFixed(2)} bps`, spread, p.maxSpreadBps);
+    add('spread', spread <= spreadCap || isExit, `spread ${spread.toFixed(2)} bps${spreadWhy}`, spread, spreadCap);
     if (!isExit && isLimit) {
       const lp = intent.limitPrice;
       const opp = intent.side === 'buy' ? book.asks[0].p : book.bids[0].p;
