@@ -1,0 +1,36 @@
+// Long price history for research (scripts/fetch-history.ts fills it): a year of 5m and 15m bars and two years of 1h
+// bars per coin, in data/history.db. The live engine never reads it; research and the deep-evidence check do.
+import { Database } from 'bun:sqlite';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Candle } from '../../shared/types';
+
+export const HISTORY_DB = process.env.AXON_HISTORY_DB ?? join(import.meta.dir, '..', '..', 'data', 'history.db');
+export const HISTORY_COINS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'DOT', 'BCH', 'UNI', 'AAVE', 'XLM', 'ATOM', 'NEAR'];
+
+let ro: Database | null = null;
+export function openHistory(readonly = true): Database {
+  if (readonly) {
+    if (!ro) ro = new Database(HISTORY_DB, { readonly: true });
+    return ro;
+  }
+  const db = new Database(HISTORY_DB, { create: true });
+  db.exec('PRAGMA journal_mode=WAL');
+  db.exec('CREATE TABLE IF NOT EXISTS bars (asset TEXT NOT NULL, tf TEXT NOT NULL, t INTEGER NOT NULL, o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY (asset, tf, t)) WITHOUT ROWID');
+  return db;
+}
+
+export const historyAvailable = () => existsSync(HISTORY_DB);
+
+/** Closed bars for one coin and timeframe, oldest first. */
+export function loadHistory(asset: string, tf: string, from = 0, to = Number.MAX_SAFE_INTEGER): Candle[] {
+  if (!historyAvailable()) return [];
+  return (openHistory().query('SELECT t, o, h, l, c, v FROM bars WHERE asset=? AND tf=? AND t>=? AND t<? ORDER BY t').all(asset, tf, from, to) as Candle[])
+    .map((c) => ({ ...c, complete: true }));
+}
+
+/** Coins with history for a timeframe, and the span covered. */
+export function historyCoverage(tf: string): { asset: string; n: number; from: number; to: number }[] {
+  if (!historyAvailable()) return [];
+  return openHistory().query('SELECT asset, COUNT(*) n, MIN(t) "from", MAX(t) "to" FROM bars WHERE tf=? GROUP BY asset').all(tf) as any[];
+}

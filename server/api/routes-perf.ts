@@ -15,7 +15,9 @@ const sizeFor = (id: string) => {
 import { STRATEGIES } from '../trading/strategies';
 import { SCORE_THRESHOLD, evalStats } from '../agents/trading-agents';
 import { ASSETS } from '../core/registry';
-import { shadowStats, evidenceSizeCap } from '../trading/shadow';
+import { shadowStats, evidenceSizeCap, promotionStatus, demotionStatus, DEEP_RULES_USE } from '../trading/shadow';
+import { readDeepEvidence, deepResult, DEEP_RULES } from '../trading/deep-evidence';
+import { historyCoverage } from '../trading/history';
 
 const ACTOR = 'operator';
 
@@ -68,7 +70,30 @@ get('/bot/summary', () => {
 });
 
 // Shadow trades: every signal followed as if taken (see server/trading/shadow.ts). Real outcomes only; empty until signals close.
-get('/shadow/stats', (_r, _p, url) => shadowStats(qn(url, 'days', 7, 1, 60), new Map(listStrategies().map((s) => [s.id, { stage: s.stage, approved_at: s.approved_at }]))));
+get('/shadow/stats', (_r, _p, url) => shadowStats(qn(url, 'days', 7, 1, 60), new Map(listStrategies().map((s) => [s.id, { stage: s.stage, approved_at: s.approved_at, params: s.params }]))));
+
+// Long-history evidence (server/trading/deep-evidence.ts): every strategy over a year of bars, by half, against random entries.
+get('/research/deep', () => {
+  const f = readDeepEvidence();
+  const rows = listStrategies().filter((s) => STRATEGIES.some((d) => d.id === s.id));
+  const promo = new Map(promotionStatus(rows).map((p) => [p.id, p]));
+  const demo = new Map(demotionStatus(rows).map((d) => [d.id, d]));
+  const cov = Object.fromEntries(['5m', '15m', '1h'].map((tf) => {
+    const c = historyCoverage(tf);
+    return [tf, c.length ? { coins: c.length, from: Math.min(...c.map((x) => x.from)), to: Math.max(...c.map((x) => x.to)), bars: c.reduce((a, x) => a + x.n, 0) } : null];
+  }));
+  return {
+    asOf: f?.ts ?? null, venue: f?.venue ?? null, costs: f?.costs ?? null, rules: DEEP_RULES, use: DEEP_RULES_USE, coverage: cov,
+    strategies: rows.map((s) => {
+      const d = deepResult(s.id, s.params), raw = f?.results[s.id];
+      const p = promo.get(s.id), x = demo.get(s.id);
+      return { id: s.id, tf: s.tf, stage: s.stage, stale: !!raw && !d, verdict: d?.verdict ?? null, reason: d?.reason ?? null,
+        halves: d?.halves ?? null, control: d?.control ?? null, edge: d?.edge ?? null, pf: d?.all.pf ?? null, n: d?.all.n ?? 0, avgR: d?.all.avgR ?? null,
+        positiveCoins: d?.positiveCoins ?? null, coins: d?.coins ?? null, from: d?.from ?? null, to: d?.to ?? null, exits: d?.exits ?? null,
+        path: p?.path ?? null, ready: p?.ready ?? false, why: p?.why ?? x?.reason ?? null, demote: x?.demote ?? false };
+    }).sort((a, b) => (b.avgR ?? -9) - (a.avgR ?? -9)),
+  };
+});
 
 post('/bot/auto-apply', async (req) => { const b = await body(req); setAutoApply(!!b.on, ACTOR); return { autoApply: autoApply() }; });
 post('/bot/strategy/:id/:action', (_r, p) => {

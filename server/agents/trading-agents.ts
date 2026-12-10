@@ -15,6 +15,7 @@ import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
 import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, paramCooldownActive, type StrategyRow } from '../trading/research';
 import { openShadow, markShadow, advanceShadows, promotionStatus, demotionStatus, pooledResearch, backfillFuturesScores } from '../trading/shadow';
+import { maybeRefreshDeep } from '../trading/deep-refresh';
 import { recentNews } from './news';
 import { remember } from './memory';
 import { A08label } from './intel-agents';
@@ -162,6 +163,8 @@ export const A08 = register({
   async run() {
     const labelled = await A08label();
     const all = listStrategies();
+    // long-history evidence (a year of bars per coin) feeds the promotion and retirement rules; refreshed off-process
+    const deepJob = maybeRefreshDeep(all.filter((s) => strategyById.has(s.id)));
     const auto = getSetting<boolean>('review_auto_apply', false);
     // promotions first: cheap (database only) and the reason this engine exists
     const promoted: string[] = [];
@@ -169,19 +172,22 @@ export const A08 = register({
       if (!auto) continue;
       setStrategyStage(p.id, 'paper', 'A08-research (promotion, auto-apply on)');
       promoted.push(p.id);
-      remember({ kind: 'decision', source: 'shadow-promotion', agent: 'A08-research', content: `Promoted ${p.id} from ${p.stage} to paper: ${p.shadow.closed} shadow trades, PF ${p.shadow.profitFactor?.toFixed(2)}, avg ${((p.shadow.avgRet ?? 0) * 100).toFixed(2)}%/trade; walk-forward PF ${p.research.profitFactor?.toFixed(2)} over ${p.research.assets} coins`, evidence: p });
+      remember({ kind: 'decision', source: 'shadow-promotion', agent: 'A08-research', content: `Promoted ${p.id} from ${p.stage} to paper (${p.path} track): ${p.why}`, evidence: p });
+      hub.pushIntel({ type: 'signal', severity: 'notice', title: `${p.id} promoted to paper trading`, body: p.why, assets: [], source: 'A08 research (promotion rule)', kind: 'computed' });
+      log('info', 'research', `${p.id} promoted (${p.path}): ${p.why}`);
     }
     // retirements regardless of auto-apply: they only stop losses (DEMOTION_RULES), and the strategy keeps being
     // shadow-tracked, so it can earn its way back through the promotion rules
     const retired: string[] = [];
     for (const d of demotionStatus(listStrategies()).filter((x) => x.demote)) {
-      setStrategyStage(d.id, 'retired', 'A08-research (shadow record loses)');
+      const deepSays = d.deep?.verdict === 'negative';
+      setStrategyStage(d.id, 'retired', `A08-research (${deepSays ? 'a year of history loses' : 'shadow record loses'})`);
       retired.push(d.id);
-      hub.pushIntel({ type: 'risk', severity: 'warn', title: `${d.id} retired: its shadow trades lose money`, body: d.reason, assets: [], source: 'A08 research (demotion rule)', kind: 'computed' });
+      hub.pushIntel({ type: 'risk', severity: 'warn', title: `${d.id} retired: ${deepSays ? 'it lost money over a year of history' : 'its shadow trades lose money'}`, body: d.reason, assets: [], source: 'A08 research (demotion rule)', kind: 'computed' });
       remember({ kind: 'decision', source: 'shadow-demotion', agent: 'A08-research', content: `Retired ${d.id}: ${d.reason}`, evidence: d });
       log('warn', 'research', `${d.id} retired: ${d.reason}`);
     }
-    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}${retired.length ? `; RETIRED ${retired.join(', ')}` : ''}`;
+    const head = `labelled ${labelled}${promoted.length ? `; PROMOTED ${promoted.join(', ')}` : ''}${retired.length ? `; RETIRED ${retired.join(', ')}` : ''}; long-history ${deepJob}`;
     // a batch that outlived the agent timeout is still running; never run two at once
     if (researchBusy) return { summary: `${head}; previous walk-forward batch still running`, outputs: { promoted, retired } };
     const assets = A03.cfg.assets;

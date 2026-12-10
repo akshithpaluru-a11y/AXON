@@ -161,6 +161,7 @@ export function BotPage() {
         </div>
       </div>
 
+      <DeepPanel />
       <ShadowPanel />
 
       <div className="panel" style={{ flex: 'none' }}>
@@ -187,6 +188,57 @@ const RULE_LABEL: Record<string, string> = {
   price_moved: 'price already moved', not_routed: 'execution paused',
 };
 const ruleLabel = (r: string) => RULE_LABEL[r] ?? (r.startsWith('risk:') ? `risk: ${r.slice(5).split('+').map((x) => x.replace(/_/g, ' ')).join(' + ')}` : r.replace(/_/g, ' '));
+
+const R_ = (x: number | null | undefined) => (ok(x) ? `${x > 0 ? '+' : ''}${x.toFixed(2)}R` : '—');
+const VERDICT_DEEP: Record<string, { s: string; label: string; tip: string }> = {
+  robust: { s: 'ok', label: 'WINS', tip: 'Made money in both halves of the history and beat random entries with the same stops' },
+  negative: { s: 'rejected', label: 'LOSES', tip: 'Lost money in both halves of the history' },
+  mixed: { s: 'pending', label: 'MIXED', tip: 'Made money in one half only, or no better than random entries' },
+  thin: { s: 'idle', label: 'FEW', tip: 'Too few trades in a half to judge' },
+};
+/** Long-history test: every strategy replayed over a year of bars per coin, split in halves, against random entries. */
+function DeepPanel() {
+  const { data: d } = usePoll<any>('/research/deep', 60_000);
+  if (!d) return null;
+  const span = (tf: string) => d.coverage?.[tf] ? `${Math.round((d.coverage[tf].to - d.coverage[tf].from) / 86_400_000)}d` : '—';
+  const halfCell = (h: any) => <td className="r">{h ? <><b className={cls(h.avgR)}>{R_(h.avgR)}</b><span className="dim2"> · {h.n}</span></> : <span className="dim2">—</span>}</td>;
+  const next = (x: any) => {
+    if (x.stage === 'paper') return x.demote ? <span className="dn">retiring</span> : <span className="dim2">live</span>;
+    if (x.path === 'blocked') return <span className="dim2">kept out</span>;
+    if (x.path === 'fast') return x.ready ? <Badge s="ok">{'promoting'}</Badge> : <span className="dim" title={x.why}>held back by shadow</span>;
+    return <span className="dim2">needs shadow record</span>;
+  };
+  return (
+    <div className="panel" style={{ flex: 'none' }}>
+      <div className="ph"><span className="ttl">Year-long test · every strategy replayed on {d.coverage?.['5m']?.coins ?? 0} coins: 5m/15m over {span('5m')}, 1h over {span('1h')}</span>
+        <div className="sp dim2">{d.asOf ? <>run {dUtc(d.asOf)} UTC · {d.venue} fees · refreshed daily</> : 'first run pending'}</div></div>
+      <table className="t">
+        <thead><tr><th>Strategy</th><th>Status</th><th title="the year-long verdict">Verdict</th>
+          <th className="r" title="average result per trade in the first half of the history, in R (1R = the amount the trade risked), and trade count">First half</th>
+          <th className="r" title="the same for the second half">Second half</th>
+          <th className="r" title="how much better than random entries with the same direction, stops, targets and hold time, per half">vs random</th>
+          <th className="r" title="profit factor: gross wins / gross losses over the whole history">PF</th><th className="r" title="coins where it made money">Coins up</th><th>Next</th></tr></thead>
+        <tbody>{(d.strategies ?? []).map((x: any) => {
+          const v = x.verdict ? VERDICT_DEEP[x.verdict] : null;
+          return (
+            <tr key={x.id} title={x.why ?? x.reason ?? ''}><td><b className="amb">{x.id}</b> <span className="dim2">{x.tf}</span></td>
+              <td>{x.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s={x.stage === 'retired' ? 'rejected' : 'pending'}>{x.stage}</Badge>}</td>
+              <td>{v ? <span title={v.tip}><Badge s={v.s}>{v.label}</Badge></span> : <span className="dim2">{x.stale ? 'params changed: re-testing' : 'not yet'}</span>}</td>
+              {halfCell(x.halves?.[0])}{halfCell(x.halves?.[1])}
+              <td className="r">{x.edge ? <><span className={cls(x.edge[0])}>{R_(x.edge[0])}</span><span className="dim2"> / </span><span className={cls(x.edge[1])}>{R_(x.edge[1])}</span></> : '—'}</td>
+              <td className="r">{ok(x.pf) ? num(x.pf, 2) : '—'}</td><td className="r">{x.positiveCoins != null ? `${x.positiveCoins}/${x.coins}` : '—'}</td>
+              <td style={{ fontSize: 10.5 }}>{next(x)}</td></tr>);
+        })}</tbody>
+      </table>
+      <div className="note" style={{ padding: '4px 8px' }}>
+        Three weeks of shadow trades can't tell skill from luck, so every strategy is also replayed with its live code over the long history (the exact entries, stops, cost floor and time-exit rule, at {d.venue ?? 'venue'} fees), split into two halves.
+        WINS means it made money in both halves, beat random entries with the same stops in both, and had profit factor {d.rules?.minPf}+ on {d.rules?.minPositiveCoins}+ coins: it goes live at once unless {d.use?.vetoShadowTrades}+ shadow trades already average a loss.
+        LOSES means it lost in both halves: it never goes live, and a live one is retired unless its shadow record clearly wins.
+        Random shorts made money in these bear-market years, which is why "vs random" matters.
+      </div>
+    </div>
+  );
+}
 
 /** Shadow trades: every signal followed as if taken. Real outcomes only; the table stays empty until signals close. */
 function ShadowPanel() {

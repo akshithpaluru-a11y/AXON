@@ -31,7 +31,8 @@ export interface BtConfig {
 export const DEFAULT_BT: BtConfig = { feeRate: EXEC.takerFee, slippageBps: SLIPPAGE_BPS, riskPct: 0.005, maxPositionPct: 0.15, startEquity: 100_000,
   orderStyle: EXEC.orderStyle, makerFeeRate: EXEC.makerFee, limitTtlBars: 1, timeExit: TIME_EXIT };
 
-export interface BtTrade { entryT: number; exitT: number; entry: number; exit: number; qty: number; pnl: number; ret: number; reason: string; fees: number; side?: 'long' | 'short' }
+/** risk: dollars lost had the initial stop filled exactly (qty × entry-to-stop), so pnl / risk is the trade's R. */
+export interface BtTrade { entryT: number; exitT: number; entry: number; exit: number; qty: number; pnl: number; ret: number; reason: string; fees: number; side?: 'long' | 'short'; risk?: number }
 export interface BtResult {
   trades: BtTrade[];
   missed: { t: number; limit: number }[];
@@ -54,7 +55,7 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
   const makerFee = cfg.makerFeeRate ?? cfg.feeRate;
   const ttl = Math.max(1, cfg.limitTtlBars ?? 1);
   let cash = cfg.startEquity;
-  type Pos = { qty: number; entry: number; stop: number; target: number; entryIdx: number; maxBars: number; fees: number; entryT: number; short: boolean; locked?: boolean };
+  type Pos = { qty: number; entry: number; stop: number; target: number; entryIdx: number; maxBars: number; fees: number; entryT: number; short: boolean; locked?: boolean; risk: number };
   const te: TimeExit = cfg.timeExit ?? CLOSE_AT_TIME;
   const pad = te.pad ?? makerFee + cfg.feeRate + (2 * cfg.slippageBps) / 1e4; // maker in, taker out, slippage both ways
   /** Checked at the close of each bar once the hold time is up: true to exit now; otherwise the stop may ratchet. */
@@ -76,14 +77,14 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
     const qty = Math.min((eq * cfg.riskPct) / stopDist, (eq * cfg.maxPositionPct) / fill);
     const fee = qty * fill * feeRate;
     cash += short ? qty * fill - fee : -(qty * fill + fee);
-    pos = { qty, entry: fill, stop: p.stop, target: p.target, entryIdx: i, maxBars: p.maxBars, fees: fee, entryT: bars[i].t, short };
+    pos = { qty, entry: fill, stop: p.stop, target: p.target, entryIdx: i, maxBars: p.maxBars, fees: fee, entryT: bars[i].t, short, risk: qty * stopDist };
   };
   /** Book an exit; returns the trade. Shorts buy back (and pay the modelled borrow fee). */
   const close = (p: Pos, exit: number, fee: number, t: number, reason: string): BtTrade => {
     const borrow = p.short ? borrowFee(p.entry * p.qty, t - p.entryT) : 0;
     cash += p.short ? -(p.qty * exit + fee + borrow) : p.qty * exit - fee;
     const pnl = (p.short ? p.entry - exit : exit - p.entry) * p.qty - fee - p.fees - borrow;
-    return { entryT: p.entryT, exitT: t, entry: p.entry, exit, qty: p.qty, pnl, ret: pnl / (p.entry * p.qty), reason, fees: fee + p.fees + borrow, side: p.short ? 'short' : 'long' };
+    return { entryT: p.entryT, exitT: t, entry: p.entry, exit, qty: p.qty, pnl, ret: pnl / (p.entry * p.qty), reason, fees: fee + p.fees + borrow, side: p.short ? 'short' : 'long', risk: p.risk };
   };
   for (let i = from; i < endIdx; i++) {
     const b = bars[i];

@@ -16,6 +16,7 @@ import type { Candle } from '../../shared/types';
 import { EXEC, TIME_EXIT, VENUE, VENUE_FEES } from './exec-config';
 import { DEFAULT_BT } from './backtest';
 import type { StrategySignal } from './strategies';
+import { deepResult, type DeepResult } from './deep-evidence';
 
 export const SHADOW_VERSION = 'shadow-v1';
 // Every shadow is costed both ways: as spot (ret, r_mult: spot fees, borrow on shorts) and as a perpetual future
@@ -90,6 +91,21 @@ export const EVIDENCE_RULES = { minResearchAssets: 3, minResearchTrades: 100, ma
  *  it wins. Shadow trades count, not just paper trades, because the risk gate and the size caps keep a losing
  *  strategy's real trades few and small, so its paper record alone fills up too slowly to catch it. */
 export const DEMOTION_RULES = { minTrades: 15, maxProfitFactor: 0.8, lookbackDays: 21 };
+/**
+ * Long-history evidence (deep-evidence.ts: a year of 5m/15m bars or two years of 1h, split in halves, against random
+ * entries) outweighs three weeks of shadow trades, so it shortcuts both rules:
+ *  - robust (makes money in both halves and beats random entries): promoted at once unless at least
+ *    vetoShadowTrades forward shadow trades already average a loss; retired only after robustMinTrades losing ones;
+ *  - negative (loses in both halves): never promoted, and retired unless its forward shadow record clearly wins
+ *    (the PROMOTION_RULES bar).
+ */
+export const DEEP_RULES_USE = { vetoShadowTrades: 5, robustMinTrades: 30 };
+type StratRef = { id: string; stage: string; approved_at: number; params?: Record<string, number> | null };
+/** Profit factor for the rules: a record with wins and no losses has none (x/0), which counts as unbeatable, not as 0. */
+const pfOf = (sh: { profitFactor: number | null; wins: number; closed: number }) => sh.profitFactor ?? (sh.wins > 0 && sh.wins === sh.closed ? Infinity : 0);
+/** The deep verdict in a few words, for decisions and the BOT page. */
+export const deepBrief = (d: DeepResult | null) => (d ? { verdict: d.verdict, reason: d.reason, halves: d.halves.map((h) => ({ n: h.n, avgR: h.avgR })),
+  edge: d.edge, pf: d.all.pf, positiveCoins: d.positiveCoins, coins: d.coins, from: d.from, to: d.to } : null);
 const GAP_BARS = 3; // a hole this many bars wide in the bar store voids the shadow instead of guessing through it
 
 interface Row {
@@ -218,19 +234,22 @@ export function evidenceSizeCap(strategyId: string): EvidenceCap {
   const id = strategyId.split('@')[0];
   const E = EVIDENCE_RULES, R = PROMOTION_RULES;
   const wf = pooledResearch(id);
+  const deep = deepResult(id);
+  if (deep?.verdict === 'robust') return { cap: 1, reason: null, research: wf, shadow: null };
+  if (deep?.verdict === 'negative') return { cap: E.cap, reason: `a year of history says it loses (${deep.reason}); bets capped at ${E.cap * 100}%`, research: wf, shadow: null };
   const losing = wf.assets >= E.minResearchAssets && wf.trades >= E.minResearchTrades && wf.profitFactor !== null && wf.profitFactor < E.maxProfitFactor;
   if (!losing) return { cap: 1, reason: null, research: wf, shadow: null };
   const rows = getDb().query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')")
     .all(id, now() - R.lookbackDays * 86_400_000) as Costed[];
   const sh = summarize(rows.map(atVenue));
   const history = `walk-forward PF ${wf.profitFactor!.toFixed(2)} over ${wf.trades} out-of-sample trades on ${wf.assets} coins`;
-  if (sh.closed >= R.minTrades && (sh.profitFactor ?? 0) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0) {
+  if (sh.closed >= R.minTrades && pfOf(sh) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0) {
     return { cap: 1, reason: `${history}, but ${sh.closed} recent shadow trades are profitable (PF ${sh.profitFactor!.toFixed(2)}), so no cap`, research: wf, shadow: sh };
   }
   return { cap: E.cap, reason: `research says it loses after costs (${history}); bets capped at ${E.cap * 100}% until shadow trades prove otherwise`, research: wf, shadow: sh };
 }
 
-export function promotionStatus(strategies: { id: string; stage: string; approved_at: number }[]) {
+export function promotionStatus(strategies: StratRef[]) {
   const db = getDb();
   const R = PROMOTION_RULES;
   return strategies.filter((s) => s.stage === 'research' || s.stage === 'retired').map((s) => {
@@ -238,14 +257,20 @@ export function promotionStatus(strategies: { id: string; stage: string; approve
     const rows = db.query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Costed[];
     const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);
-    const ready = sh.closed >= R.minTrades && (sh.profitFactor ?? 0) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0
+    const deep = deepResult(s.id, s.params);
+    const shadowLoses = sh.closed >= DEEP_RULES_USE.vetoShadowTrades && (sh.avgRet ?? 0) < 0;
+    const standard = sh.closed >= R.minTrades && pfOf(sh) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0
       && wf.assets >= R.minResearchAssets && (wf.expectancy ?? 0) > 0;
-    return { id: s.id, stage: s.stage, shadow: sh, research: wf, ready };
+    const path: 'fast' | 'standard' | 'blocked' = deep?.verdict === 'negative' ? 'blocked' : deep?.verdict === 'robust' ? 'fast' : 'standard';
+    const ready = path === 'fast' ? !shadowLoses : path === 'standard' ? standard : false;
+    const why = path === 'fast' ? `a year of history: ${deep!.reason}${shadowLoses ? `; held back: ${sh.closed} shadow trades average a loss` : ''}`
+      : path === 'blocked' ? `blocked: ${deep!.reason}` : `${sh.closed} shadow trades, PF ${sh.profitFactor?.toFixed(2) ?? '—'}; walk-forward PF ${wf.profitFactor?.toFixed(2) ?? '—'} on ${wf.assets} coins`;
+    return { id: s.id, stage: s.stage, shadow: sh, research: wf, deep: deepBrief(deep), path, ready, why };
   });
 }
 
 /** Trading strategies whose shadow record since approval meets DEMOTION_RULES (demote: true) and why. */
-export function demotionStatus(strategies: { id: string; stage: string; approved_at: number }[]) {
+export function demotionStatus(strategies: StratRef[]) {
   const db = getDb();
   const D = DEMOTION_RULES;
   return strategies.filter((s) => s.stage === 'paper').map((s) => {
@@ -254,15 +279,21 @@ export function demotionStatus(strategies: { id: string; stage: string; approved
     const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);
     const researchSaysWins = wf.assets >= PROMOTION_RULES.minResearchAssets && (wf.expectancy ?? 0) > 0;
-    const losing = sh.closed >= D.minTrades && (sh.avgRet ?? 0) < 0 && (sh.profitFactor ?? 0) < D.maxProfitFactor;
-    const reason = `${sh.closed} shadow trades since approval average ${((sh.avgRet ?? 0) * 100).toFixed(2)}%/trade at ${VENUE} costs, profit factor ${(sh.profitFactor ?? 0).toFixed(2)} (< ${D.maxProfitFactor})`
-      + (wf.assets ? `; walk-forward PF ${wf.profitFactor?.toFixed(2) ?? '—'} on ${wf.assets} coins` : '');
-    return { id: s.id, stage: s.stage, shadow: sh, research: wf, demote: losing && !researchSaysWins, reason };
+    const deep = deepResult(s.id, s.params);
+    const P = PROMOTION_RULES;
+    const shadowWins = sh.closed >= P.minTrades && pfOf(sh) >= P.minProfitFactor && (sh.avgRet ?? 0) > 0;
+    const losing = sh.closed >= (deep?.verdict === 'robust' ? DEEP_RULES_USE.robustMinTrades : D.minTrades) && (sh.avgRet ?? 0) < 0 && pfOf(sh) < D.maxProfitFactor;
+    const shadowLine = `${sh.closed} shadow trades since approval average ${((sh.avgRet ?? 0) * 100).toFixed(2)}%/trade at ${VENUE} costs, profit factor ${pfOf(sh).toFixed(2)}`;
+    if (deep?.verdict === 'negative') {
+      return { id: s.id, stage: s.stage, shadow: sh, research: wf, deep: deepBrief(deep), demote: !shadowWins, reason: `a year of history says it loses: ${deep.reason}; ${shadowLine}` };
+    }
+    const reason = `${shadowLine} (< ${D.maxProfitFactor})` + (wf.assets ? `; walk-forward PF ${wf.profitFactor?.toFixed(2) ?? '—'} on ${wf.assets} coins` : '');
+    return { id: s.id, stage: s.stage, shadow: sh, research: wf, deep: deepBrief(deep), demote: losing && (deep?.verdict === 'robust' || !researchSaysWins), reason };
   });
 }
 
 /** Everything the BOT page shows: totals, per strategy, per blocking rule, and the latest shadows. */
-export function shadowStats(days = 7, stages: Map<string, { stage: string; approved_at: number }> = new Map()) {
+export function shadowStats(days = 7, stages: Map<string, { stage: string; approved_at: number; params?: Record<string, number> | null }> = new Map()) {
   const db = getDb();
   const rows = db.query("SELECT * FROM shadow_trades WHERE ts > ? AND status != 'void'").all(now() - days * 86_400_000) as Row[];
   const group = (key: (r: Row) => string | null) => {
@@ -273,7 +304,8 @@ export function shadowStats(days = 7, stages: Map<string, { stage: string; appro
   // main figures at the venue AXON trades; `other` is the same trades at the other venue's costs (comparison only)
   const main = (rs: Row[]) => summarize(rs.map(atVenue));
   const other = (rs: Row[]) => summarize(rs.map(atOther));
-  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...main(rs), other: other(rs), research: pooledResearch(id) }))
+  const byStrategy = [...group((r) => r.strategy_id)].map(([id, rs]) => ({ id, stage: stages.get(id)?.stage ?? rs[0].stage, tf: rs[0].tf, ...main(rs), other: other(rs), research: pooledResearch(id),
+    deep: deepBrief(deepResult(id, stages.get(id)?.params)) }))
     .sort((a, b) => b.signals - a.signals);
   const byBlock = [...group((r) => (r.outcome === 'blocked' ? r.blocked_by : r.outcome === 'traded' ? 'traded' : null))].map(([rule, rs]) => ({ rule, ...main(rs) }))
     .sort((a, b) => b.signals - a.signals);
