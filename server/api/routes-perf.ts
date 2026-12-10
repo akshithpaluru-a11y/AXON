@@ -13,7 +13,10 @@ const sizeFor = (id: string) => {
   return ev.cap < adaptive ? { size: ev.cap, sizeReason: ev.reason } : { size: adaptive, sizeReason: ev.reason };
 };
 import { STRATEGIES } from '../trading/strategies';
-import { SCORE_THRESHOLD, evalStats } from '../agents/trading-agents';
+import { SCORE_THRESHOLD, evalStats, A03 } from '../agents/trading-agents';
+import { setupsSince, recentRate, longRunRate } from '../trading/setups';
+import { bars } from '../analytics/bars';
+import { hub } from '../market/hub';
 import { ASSETS } from '../core/registry';
 import { shadowStats, evidenceSizeCap, promotionStatus, demotionStatus, DEEP_RULES_USE } from '../trading/shadow';
 import { readDeepEvidence, deepResult, DEEP_RULES } from '../trading/deep-evidence';
@@ -213,5 +216,28 @@ get('/bot/since', (_r, _p, url) => {
     trades: { opened, shorts, closed: closed.length, wins, losses: closed.length - wins, pnl: closed.reduce((a, c) => a + (c.pnl ?? 0), 0), list: closed.slice(0, 12) },
     signals, candidates: byStatus, notTraded: [...why.entries()].sort((a, b) => b[1] - a[1]).map(([reason, n]) => ({ reason, n })),
     open: paper.positions.size, lastSnapshot: lastSnap, barsSinceBoot: evalStats.bars, lastEval: evalStats.lastAt || null,
+  };
+});
+
+/**
+ * Setups today: every signal the live strategies fired since `since` (default 24h ago; the page sends local
+ * midnight) and what became of it, plus how often they fire (30-day replay of their own code, and the year-long
+ * test's rate), so a quiet day can be told from a broken bot.
+ */
+get('/bot/today', (_r, _p, url) => {
+  const t = now();
+  const since = qn(url, 'since', t - 24 * 3600_000, t - 7 * 86_400_000, t);
+  const tz = qn(url, 'tz', 0, -840, 840);
+  const live = listStrategies().filter((s) => s.stage === 'paper').map((s) => ({ id: s.id, tf: s.tf, params: s.params ?? null }));
+  const coins: string[] = A03.cfg.assets ?? ASSETS.map((a) => a.id);
+  const price = (id: string) => hub.tickers.get(id)?.last ?? null;
+  const tfs = [...new Set(live.map((s) => s.tf))];
+  const step = tfs.includes('5m') ? 300_000 : tfs.includes('15m') ? 900_000 : 3_600_000;
+  return {
+    now: t, since, coins: coins.length, live,
+    lastCheck: evalStats.lastAt || null, nextCheck: Math.floor(t / step) * step + step,
+    setups: setupsSince(since, price),
+    recent: recentRate(live, coins, bars, 30, tz),
+    longRun: longRunRate(live),
   };
 });

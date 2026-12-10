@@ -85,6 +85,7 @@ export function BotPage() {
       </div>
 
       <AwayReport />
+      <TodayPanel />
       <Readiness d={d} />
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 6, height: 210, flex: 'none' }}>
@@ -326,6 +327,75 @@ function Readiness({ d }: { d: any }) {
 }
 
 /** "While you were away": what the bot did since you last had BOT open (or the last 8 / 24 hours). */
+/** Today's setups from the live strategies, what became of each and why, and how often they fire. Times are your local time. */
+const RESULT: Record<string, { s: string; label: string }> = {
+  traded: { s: 'ok', label: 'TRADED' }, refused: { s: 'rejected', label: 'REFUSED' }, skipped: { s: 'idle', label: 'SKIPPED' },
+  unfilled: { s: 'pending', label: 'NOT FILLED' }, deciding: { s: 'running', label: 'DECIDING' },
+};
+const hm = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—');
+const riskWhy = (r: string) => r.split('; ').map((x) => x.replace(/^[a-z_]+: /, '')).join('; ');
+function TodayPanel() {
+  const [since] = useState(() => { const m = new Date(); m.setHours(0, 0, 0, 0); return m.getTime(); });
+  const { data: d } = usePoll<any>(`/bot/today?since=${since}&tz=${new Date().getTimezoneOffset()}`, 30_000);
+  if (!d) return null;
+  const ids = d.live.map((s: any) => s.id).join(' + ') || 'none';
+  const days: { d: string; n: number }[] = d.recent?.days ?? [];
+  const max = Math.max(1, ...days.map((x) => x.n));
+  const week = days.slice(-8, -1).reduce((a, x) => a + x.n, 0);
+  const since_ = (x: any) => {
+    if (x.result === 'traded' && x.pnl != null) return <b className={cls(x.pnl)}>{usd(x.pnl)}</b>;
+    const sh = x.shadow;
+    if (!sh) return <span className="dim2">—</span>;
+    if (sh.status === 'pending') return <span className="dim2">waiting to fill</span>;
+    if (sh.status === 'missed') return <span className="dim2">price never came back to fill</span>;
+    if (sh.status === 'void') return <span className="dim2">void</span>;
+    if (sh.status === 'closed') return <><b className={cls(sh.r)}>{R_(sh.r)}</b> <span className="dim2">{String(sh.exitReason ?? '').replace(/_/g, ' ')}</span></>;
+    return sh.r != null ? <><b className={cls(sh.r)}>{R_(sh.r)}</b> <span className="dim2">now</span></> : <span className="dim2">open</span>;
+  };
+  return (
+    <div className="panel" style={{ flex: 'none' }}>
+      <div className="ph"><span className="ttl" title="every signal the live strategies fired since midnight your time, and what became of it">Today · setups and what happened</span>
+        <div className="sp dim2" title={`live strategies: ${ids}; times are your local time`}>{d.coins} coins · checked {hm(d.lastCheck)} · next {hm(d.nextCheck)}</div></div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,1fr)', gap: 0 }}>
+        <div style={{ minWidth: 0 }}>
+          {d.setups.length ? (
+            <table className="t">
+              <thead><tr><th>Time</th><th>Strategy</th><th>Coin</th><th>Result</th><th>Why</th><th className="r" title="the signal followed as if taken (shadow trade): result in R, where 1R is the distance from entry to stop; or the real P&L if it traded">Since then</th></tr></thead>
+              <tbody>{d.setups.map((x: any) => (
+                <tr key={x.id} onClick={x.positionId ? () => goto('TRADES') : undefined} style={x.positionId ? { cursor: 'pointer' } : undefined}>
+                  <td className="nowrap">{hm(x.ts)}</td><td><b className="amb">{x.strategy}</b></td>
+                  <td><b>{x.asset}</b>{x.direction === 'short' ? <span className="dn"> short</span> : null}</td>
+                  <td><Badge s={RESULT[x.result]?.s ?? 'idle'}>{RESULT[x.result]?.label ?? x.result}</Badge></td>
+                  <td style={{ whiteSpace: 'normal', fontSize: 10.5 }} className="dim">{x.result === 'refused' ? <>risk check: {riskWhy(x.reason ?? '')}</> : x.reason}</td>
+                  <td className="r nowrap">{since_(x)}</td>
+                </tr>))}</tbody>
+            </table>
+          ) : (
+            <div className="dim" style={{ padding: '10px 12px', fontSize: 11.5, lineHeight: 1.5 }}>
+              <b style={{ color: '#fff' }}>No setups yet today.</b> The bot checked all {d.coins} coins at every hourly close and none met the rules of {ids}.
+              These strategies only buy strong upside breaks, so on falling or sideways days there may be none. Nothing is wrong when this is empty; the chart shows how uneven it is.
+            </div>
+          )}
+        </div>
+        <div style={{ borderLeft: '1px solid var(--line, #1c232c)', padding: '6px 10px', minWidth: 0 }}>
+          <div className="k-lbl" title={`the live strategies' own code replayed on every coin's hourly bars, on the same trailing window the live bot uses${d.recent?.skipped?.length ? `; not replayed (not hourly): ${d.recent.skipped.join(', ')}` : ''}`}>Setups per day · last 30 days</div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 2, height: 58, marginTop: 6 }}>
+            {days.map((x, i) => (
+              <div key={x.d} title={`${x.d}: ${x.n} setup${x.n === 1 ? '' : 's'}${i === days.length - 1 ? ' (today so far)' : ''}`}
+                style={{ flex: 1, minWidth: 2, height: `${x.n ? Math.max(6, (x.n / max) * 100) : 2}%`, background: i === days.length - 1 ? '#8fc3ff' : x.n ? '#3a8dff' : '#26303b', borderRadius: 1 }} />))}
+          </div>
+          <div className="dim2" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, marginTop: 2 }}><span>{days[0]?.d.slice(5)}</span><span>today</span></div>
+          <div style={{ fontSize: 11, marginTop: 6, lineHeight: 1.6 }}>
+            <span><b style={{ color: '#fff' }}>{(d.recent?.perDay ?? 0).toFixed(1)}</b> <span className="dim">a day on average (30 days)</span></span><br />
+            <span><b style={{ color: '#fff' }}>{week}</b> <span className="dim">in the last 7 full days</span></span>
+            {d.longRun ? <><br /><span title="trades a day in the year-long test, over all coins"><b style={{ color: '#fff' }}>{d.longRun.perDay.toFixed(1)}</b> <span className="dim">a day in the year-long test</span></span></> : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const SEEN_KEY = 'axon.bot.lastSeen';
 function AwayReport() {
   const [since, setSince] = useState<number>(() => {
