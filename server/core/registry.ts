@@ -42,11 +42,11 @@ export const ASSETS: Asset[] = [
   { id: 'APE', name: 'ApeCoin', chain: 'ethereum', contract: '0x4d224452801aced8b2f0aebe155379bb5d594381', coingeckoId: 'apecoin', sector: 'Meme', venues: ['kraken', 'krakenfut'] },
   { id: 'INJ', name: 'Injective', chain: 'injective', coingeckoId: 'injective-protocol', sector: 'DeFi', venues: ['kraken', 'krakenfut'] },
   { id: 'ICP', name: 'Internet Computer', chain: 'icp', coingeckoId: 'internet-computer', sector: 'Smart Contract L1' },
-  { id: 'ZRO', name: 'LayerZero', chain: 'ethereum', coingeckoId: 'layerzero', sector: 'Interop / Infra', venues: ['kraken', 'krakenfut'] },
+  { id: 'ZRO', name: 'LayerZero', chain: 'ethereum', contract: '0x6985884c4392d348587b19cb9eaaf157f13271cd', coingeckoId: 'layerzero', sector: 'Interop / Infra', venues: ['kraken', 'krakenfut'] },
   { id: 'RENDER', name: 'Render', chain: 'solana', coingeckoId: 'render-token', sector: 'AI' },
-  { id: 'CRV', name: 'Curve DAO', chain: 'ethereum', coingeckoId: 'curve-dao-token', sector: 'DeFi' },
+  { id: 'CRV', name: 'Curve DAO', chain: 'ethereum', contract: '0xd533a949740bb3306d119cc777fa900ba034cd52', coingeckoId: 'curve-dao-token', sector: 'DeFi' },
   { id: 'TRUMP', name: 'Official Trump', chain: 'solana', coingeckoId: 'official-trump', sector: 'Meme' },
-  { id: 'SYRUP', name: 'Maple Finance', chain: 'ethereum', coingeckoId: 'syrup', sector: 'DeFi', venues: ['kraken', 'krakenfut'] },
+  { id: 'SYRUP', name: 'Maple Finance', chain: 'ethereum', contract: '0x643c4e15d7d62ad0abec4a9bd4b001aa3ef52d66', coingeckoId: 'syrup', sector: 'DeFi', venues: ['kraken', 'krakenfut'] },
 ];
 export const ASSET_IDS = ASSETS.map((a) => a.id);
 export const assetById = new Map(ASSETS.map((a) => [a.id, a]));
