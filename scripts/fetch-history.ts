@@ -63,4 +63,5 @@ for (const a of HISTORY_COINS) {
   console.log(a, `+5m ${f5.n} +1h ${f1.n} 15m ${n15}`, f5.fails + f1.fails ? `fails ${f5.fails + f1.fails}` : '',
     c.map((x) => `${x.tf}:${x.n} from ${new Date(x.mn).toISOString().slice(0, 10)}`).join(' '), `${Math.round((Date.now() - t0) / 1000)}s`);
 }
+db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); // fold the write-ahead log in, so many readers can open the file at once
 console.log('done', HISTORY_DB);

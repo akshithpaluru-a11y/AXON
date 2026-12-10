@@ -48,16 +48,24 @@ const t0 = Date.now();
 await Promise.all(Array.from({ length: lanes }, async () => {
   while (queue.length) {
     const id = queue.shift()!;
-    const p = Bun.spawn([process.execPath, import.meta.path, '--worker', id], { stdout: 'pipe', stderr: 'pipe' });
-    const out = await new Response(p.stdout).text();
-    if ((await p.exited) !== 0) { console.error(id, 'failed', (await new Response(p.stderr).text()).slice(0, 400)); continue; }
+    // Several workers opening the history file at once can hit a busy database: retry a failed worker twice.
+    let out = '', err = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await Bun.sleep(2000 * attempt);
+      const p = Bun.spawn([process.execPath, import.meta.path, '--worker', id], { stdout: 'pipe', stderr: 'pipe' });
+      out = await new Response(p.stdout).text();
+      err = await new Response(p.stderr).text();
+      if ((await p.exited) === 0) { err = ''; break; }
+    }
+    if (err) { console.error(id, 'failed:', err.split('\n').filter((l) => /error|Error/.test(l) && !/^\s*\d+ \|/.test(l)).slice(0, 3).join(' | ') || err.slice(-300)); continue; }
     const r = JSON.parse(out.trim().split('\n').at(-1)!) as DeepResult;
     results[id] = r;
     console.log(`${r.verdict.padEnd(8)} ${id.padEnd(28)} ${r.reason} [${r.secs}s]`);
   }
 }));
 
-const prev: DeepFile | null = only && existsSync(DEEP_FILE) ? JSON.parse(readFileSync(DEEP_FILE, 'utf8')) : null;
+// Keep earlier results for strategies not re-run (--only) or whose worker failed this time.
+const prev: DeepFile | null = existsSync(DEEP_FILE) ? JSON.parse(readFileSync(DEEP_FILE, 'utf8')) : null;
 const file: DeepFile = {
   ts: Date.now(), venue: EXEC.venue,
   costs: { makerFee: EXEC.makerFee, takerFee: EXEC.takerFee, slippageBps: SLIPPAGE_BPS, roundTrip: ROUND_TRIP_COST, timeExit: TIME_EXIT.mode },

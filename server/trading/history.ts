@@ -11,11 +11,12 @@ export const HISTORY_COINS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX',
 let ro: Database | null = null;
 export function openHistory(readonly = true): Database {
   if (readonly) {
-    if (!ro) ro = new Database(HISTORY_DB, { readonly: true });
+    if (!ro) { ro = new Database(HISTORY_DB, { readonly: true }); ro.exec('PRAGMA busy_timeout=15000'); }
     return ro;
   }
   const db = new Database(HISTORY_DB, { create: true });
   db.exec('PRAGMA journal_mode=WAL');
+  db.exec('PRAGMA busy_timeout=15000');
   db.exec('CREATE TABLE IF NOT EXISTS bars (asset TEXT NOT NULL, tf TEXT NOT NULL, t INTEGER NOT NULL, o REAL, h REAL, l REAL, c REAL, v REAL, PRIMARY KEY (asset, tf, t)) WITHOUT ROWID');
   return db;
 }
