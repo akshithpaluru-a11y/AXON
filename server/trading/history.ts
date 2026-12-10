@@ -4,9 +4,11 @@ import { Database } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Candle } from '../../shared/types';
+import { ASSET_IDS } from '../core/registry';
 
 export const HISTORY_DB = process.env.AXON_HISTORY_DB ?? join(import.meta.dir, '..', '..', 'data', 'history.db');
-export const HISTORY_COINS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'DOT', 'BCH', 'UNI', 'AAVE', 'XLM', 'ATOM', 'NEAR'];
+/** Every coin AXON trades: the long-history test covers exactly the live universe. */
+export const HISTORY_COINS = ASSET_IDS;
 
 let ro: Database | null = null;
 export function openHistory(readonly = true): Database {

@@ -4,7 +4,7 @@
 import type { Candle } from '../../shared/types';
 import type { Timeframe } from '../../shared/timeframes';
 import { fetchJson, now } from '../core/util';
-import { ASSETS } from '../core/registry';
+import { ASSETS, onVenue } from '../core/registry';
 import { hub } from '../market/hub';
 import { health } from '../market/health';
 import { WsClient } from './ws';
@@ -13,7 +13,7 @@ const h = health('binanceus', 30_000, 'Binance.US WS (trade, 24h ticker) — USD
 let client: WsClient | null = null;
 
 export function startBinanceUS() {
-  const streams = ASSETS.flatMap((a) => [`${a.id.toLowerCase()}usd@trade`, `${a.id.toLowerCase()}usd@ticker`]).join('/');
+  const streams = ASSETS.filter((a) => onVenue(a, 'binanceus')).flatMap((a) => [`${a.id.toLowerCase()}usd@trade`, `${a.id.toLowerCase()}usd@ticker`]).join('/');
   client = new WsClient('binanceus', {
     url: `wss://stream.binance.us:9443/stream?streams=${streams}`,
     health: h,

@@ -1,20 +1,29 @@
 // Long price history for research: a year of 5m bars (15m built from them) and two years of 1h bars for every coin
 // AXON trades, from Coinbase Exchange's public candles endpoint (no credentials). Writes data/history.db, separate from
 // the live database so research never contends with trading. Incremental: rerun to top it up.
-//   bun scripts/fetch-history.ts [days5m=365] [days1h=730]
+//   bun scripts/fetch-history.ts [days5m=365] [days1h=730] [--coins A,B] [--tf 1h|5m]
 import { Database } from 'bun:sqlite';
 import { HISTORY_COINS, HISTORY_DB, openHistory } from '../server/trading/history';
 
-const DAYS_5M = Number(process.argv[2] ?? 365), DAYS_1H = Number(process.argv[3] ?? 730);
+const flag = (k: string) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : undefined; };
+const pos = process.argv.slice(2).filter((x, i, a) => !x.startsWith('--') && !a[i - 1]?.startsWith('--'));
+const DAYS_5M = Number(pos[0] ?? 365), DAYS_1H = Number(pos[1] ?? 730);
+const COINS = flag('--coins')?.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean) ?? HISTORY_COINS;
+const ONLY_TF = flag('--tf');
 const db: Database = openHistory(false);
 const ins = db.query('INSERT OR REPLACE INTO bars (asset, tf, t, o, h, l, c, v) VALUES (?,?,?,?,?,?,?,?)');
+// Before a coin was listed Coinbase returns no candles: remember how far back was asked and came back empty, so a
+// top-up does not ask again every day.
+db.exec('CREATE TABLE IF NOT EXISTS floors (asset TEXT NOT NULL, tf TEXT NOT NULL, t INTEGER NOT NULL, PRIMARY KEY (asset, tf))');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function fetchTf(asset: string, tf: '5m' | '1h', days: number) {
   const g = tf === '5m' ? 300 : 3600, ms = g * 1000, step = ms * 300;
-  const end = Math.floor(Date.now() / ms) * ms, start = end - days * 86_400_000;
+  const end = Math.floor(Date.now() / ms) * ms;
+  const floor = (db.query('SELECT t FROM floors WHERE asset=? AND tf=?').get(asset, tf) as { t: number } | null)?.t ?? 0;
+  const start = Math.max(end - days * 86_400_000, floor);
   const have = db.query('SELECT MIN(t) mn, MAX(t) mx, COUNT(*) n FROM bars WHERE asset=? AND tf=?').get(asset, tf) as { mn: number; mx: number; n: number };
-  let n = 0, fails = 0;
+  let n = 0, fails = 0, emptyUntil: number | null = null, seen = false;
   for (let s = start; s < end; s += step) {
     const e = Math.min(end, s + step);
     if (have.n && s >= have.mn && e <= have.mx + ms) continue; // already stored
@@ -26,6 +35,8 @@ async function fetchTf(asset: string, tf: '5m' | '1h', days: number) {
       if (r.status === 429 || r.status >= 500) { await sleep(1000 * (tries + 1)); continue; }
       if (!r.ok) { fails++; break; }
       const rows = (await r.json()) as number[][]; // [time, low, high, open, close, volume], newest first
+      if (rows.length) seen = true;
+      else if (!seen && !have.n) emptyUntil = e; // nothing yet: before the listing
       db.transaction(() => {
         for (const x of rows) { const t = x[0] * 1000; if (t >= s && t < e && t + ms <= end) { ins.run(asset, tf, t, x[3], x[2], x[1], x[4], x[5]); n++; } }
       })();
@@ -33,6 +44,7 @@ async function fetchTf(asset: string, tf: '5m' | '1h', days: number) {
     }
     await sleep(170); // ~6 requests a second, under Coinbase's public limit
   }
+  if (emptyUntil && seen && !fails) db.query('INSERT OR REPLACE INTO floors (asset, tf, t) VALUES (?,?,?)').run(asset, tf, emptyUntil);
   return { n, fails };
 }
 
@@ -55,10 +67,11 @@ function build15m(asset: string) {
 }
 
 const t0 = Date.now();
-for (const a of HISTORY_COINS) {
-  const f5 = await fetchTf(a, '5m', DAYS_5M);
-  const f1 = await fetchTf(a, '1h', DAYS_1H);
-  const n15 = build15m(a);
+for (const a of COINS) {
+  const none = { n: 0, fails: 0 };
+  const f5 = ONLY_TF && ONLY_TF !== '5m' ? none : await fetchTf(a, '5m', DAYS_5M);
+  const f1 = ONLY_TF && ONLY_TF !== '1h' ? none : await fetchTf(a, '1h', DAYS_1H);
+  const n15 = f5.n ? build15m(a) : 0;
   const c = db.query("SELECT tf, COUNT(*) n, MIN(t) mn FROM bars WHERE asset=? GROUP BY tf").all(a) as any[];
   console.log(a, `+5m ${f5.n} +1h ${f1.n} 15m ${n15}`, f5.fails + f1.fails ? `fails ${f5.fails + f1.fails}` : '',
     c.map((x) => `${x.tf}:${x.n} from ${new Date(x.mn).toISOString().slice(0, 10)}`).join(' '), `${Math.round((Date.now() - t0) / 1000)}s`);

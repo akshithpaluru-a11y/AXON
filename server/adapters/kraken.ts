@@ -2,11 +2,12 @@
 // Docs: https://docs.kraken.com/api/ — public, no credentials. Trade `side` is the taker (aggressor) side.
 import type { Candle } from '../../shared/types';
 import { fetchJson, log, now } from '../core/util';
-import { ASSETS, krakenV1Name } from '../core/registry';
+import { ASSETS as ALL_ASSETS, krakenV1Name, onVenue } from '../core/registry';
 import { hub } from '../market/hub';
 import { health } from '../market/health';
 import { L2Book, krakenChecksum } from '../market/book';
 import { WsClient } from './ws';
+const ASSETS = ALL_ASSETS.filter((a) => onVenue(a, 'kraken')); // coins Kraken spot lists
 
 // AXON_KRAKEN_BOOKS picks the coins that get the depth-25 book feed. For all 16 coins that feed is ~1,100 messages/s
 // (~85% of all inbound messages; measured 7.4% of a core just to receive and parse, before book upkeep and checksums).

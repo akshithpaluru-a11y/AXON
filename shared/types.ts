@@ -28,6 +28,7 @@ export interface Asset {
   contract?: string;       // contract address for tokens (identity is chain+contract, never ticker alone)
   coingeckoId: string;
   sector: string;          // taxonomy v1
+  venues?: VenueId[];      // venues that list it; default all four (checked against each venue's public product list)
 }
 
 export interface Trade {

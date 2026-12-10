@@ -118,7 +118,7 @@ get('/xven', (_r, _p, url) => {
   return {
     asOf: now(),
     rows: assets.map((a) => {
-      const venues = (['coinbase', 'kraken', 'binanceus'] as const).map((v) => {
+      const venues = (['coinbase', 'kraken', 'binanceus'] as const).filter((v) => spotFor(a, v)).map((v) => {
         const i = spotFor(a, v)!;
         const r = hub.ref(i.id);
         const b = hub.books.get(i.id);

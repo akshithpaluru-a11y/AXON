@@ -122,11 +122,28 @@ describe('agent job records', () => {
 describe('Kraken book coins (AXON_KRAKEN_BOOKS)', () => {
   test('default BTC only; "all", "0" and lists parse as documented', async () => {
     const { parseBookAssets } = await import('../server/adapters/kraken');
+    const { ASSETS, onVenue } = await import('../server/core/registry');
+    const onKraken = ASSETS.filter((a) => onVenue(a, 'kraken')).length;
     expect(parseBookAssets(undefined)).toEqual(['BTC']);
     expect(parseBookAssets('0')).toEqual([]);
     expect(parseBookAssets('off')).toEqual([]);
-    expect(parseBookAssets('all').length).toBe(16);
-    expect(parseBookAssets('1').length).toBe(16);
+    expect(parseBookAssets('all').length).toBe(onKraken);
+    expect(parseBookAssets('1').length).toBe(onKraken);
     expect(parseBookAssets(' btc, eth ,NOPE')).toEqual(['BTC', 'ETH']);
+  });
+});
+
+describe('coin registry', () => {
+  test('a coin a venue does not list gets no instrument there, and every coin trades on Coinbase', async () => {
+    const { ASSETS, INSTRUMENTS, spotFor, perpFor, onVenue } = await import('../server/core/registry');
+    for (const a of ASSETS) {
+      expect(spotFor(a.id, 'coinbase')).toBeDefined();
+      expect(!!spotFor(a.id, 'binanceus')).toBe(onVenue(a, 'binanceus'));
+      expect(!!spotFor(a.id, 'kraken')).toBe(onVenue(a, 'kraken'));
+      expect(!!perpFor(a.id)).toBe(onVenue(a, 'krakenfut'));
+    }
+    expect(spotFor('TAO', 'binanceus')).toBeUndefined(); // Binance.US does not list TAO
+    expect(new Set(INSTRUMENTS.map((i) => i.id)).size).toBe(INSTRUMENTS.length);
+    expect(new Set(ASSETS.map((a) => a.id)).size).toBe(ASSETS.length);
   });
 });
