@@ -35,5 +35,7 @@ export function loadHistory(asset: string, tf: string, from = 0, to = Number.MAX
 /** Coins with history for a timeframe, and the span covered. */
 export function historyCoverage(tf: string): { asset: string; n: number; from: number; to: number }[] {
   if (!historyAvailable()) return [];
-  return openHistory().query('SELECT asset, COUNT(*) n, MIN(t) "from", MAX(t) "to" FROM bars WHERE tf=? GROUP BY asset').all(tf) as any[];
+  // only coins AXON trades (the file can also hold candidates that were checked and not added)
+  return (openHistory().query('SELECT asset, COUNT(*) n, MIN(t) "from", MAX(t) "to" FROM bars WHERE tf=? GROUP BY asset').all(tf) as any[])
+    .filter((r) => HISTORY_COINS.includes(r.asset));
 }
