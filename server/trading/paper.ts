@@ -77,6 +77,9 @@ export interface EntryRequest {
   strategyApproved: boolean;
   correlations: Record<string, number>;
   candidateId?: string;
+  /** Set for the operator's own trades (trading/manual.ts): no strategy cooldown or adaptive bet size; riskPct (if
+   *  given) replaces the policy's risk per trade, still capped by the position cap and every other check. */
+  operator?: { riskPct?: number };
 }
 
 /** A resting limit order (entry buy or take-profit sell). */
@@ -192,7 +195,7 @@ class PaperEngine {
       positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument, p.side) ?? p.entry_price) * p.qty, short: p.side === 'short' })), ...reserved],
       workingOrders: this.working.size, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
       venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations,
-      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, ...betSize(intent.strategyId), borrowFeeRate: EXEC.borrowFeePer4h,
+      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, ...(req.operator ? { operator: true, operatorRiskPct: req.operator.riskPct } : betSize(intent.strategyId)), borrowFeeRate: EXEC.borrowFeePer4h,
     }, this.policy);
     const decisionId = uid('rd');
     db.query('INSERT INTO risk_decisions (id, ts, client_order_id, approved, checks, policy_version, mode) VALUES (?,?,?,?,?,?,?)').run(decisionId, now(), intent.clientOrderId, decision.approved ? 1 : 0, j(decision.checks), this.policyVersion, this.mode);

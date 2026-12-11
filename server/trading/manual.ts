@@ -37,7 +37,8 @@ export function planManual(o: { side: 'long' | 'short'; ref: number; atr?: numbe
   return { stop: o.ref - sign * dist, target: o.ref + sign * r * dist, stopPct: dist / o.ref, timeStopAt: (o.t ?? now()) + o.days * DAY };
 }
 
-export async function openManual(req: { asset: string; side?: 'long' | 'short'; days?: number; stopPct?: number; stopAtr?: number; targetR?: number; note?: string }) {
+/** size: 'max' = the largest position the policy allows (its position cap binds); riskPct = share of equity to risk. */
+export async function openManual(req: { asset: string; side?: 'long' | 'short'; days?: number; stopPct?: number; stopAtr?: number; targetR?: number; note?: string; size?: 'max'; riskPct?: number }) {
   const asset = String(req.asset ?? '').toUpperCase();
   if (!ASSET_IDS.includes(asset)) throw new Error(`unknown asset ${asset}`);
   const side = req.side === 'short' ? 'short' : 'long';
@@ -57,6 +58,7 @@ export async function openManual(req: { asset: string; side?: 'long' | 'short'; 
     agent: 'operator', confidence: 0.5, rationale: `operator ${side} for ${days} day(s)${note ? `: ${note}` : ''}`,
     evidence: { dailyAtr: vol?.atr ?? null, stopPct: plan.stopPct, days }, invalidation: `price ${side === 'long' ? '<=' : '>='} ${plan.stop.toPrecision(6)}`,
     timeStopAt: plan.timeStopAt, strategyApproved: true, correlations: shared.correlations[asset] ?? {},
+    operator: { riskPct: req.size === 'max' ? paper.policy.maxDailyLossPct : req.riskPct !== undefined ? Number(req.riskPct) : undefined },
   });
   return { approved: r.decision.approved, orderId: r.orderId, qty: r.decision.qty, ref: top.p, ...plan, dailyAtr: vol?.atr ?? null,
     failed: r.decision.checks.filter((c) => !c.pass).map((c) => `${c.name}: ${c.detail}`) };

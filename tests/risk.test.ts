@@ -89,3 +89,20 @@ describe('risk gate', () => {
     expect(a).toEqual(b);
   });
 });
+
+describe('operator trades', () => {
+  const wide = intent({ stop: 90, clientOrderId: 'op-1', strategyId: 'manual@1' }); // stop 10 below a 100 entry
+  test('the operator may risk more than the policy default, up to the daily loss limit and the position cap', () => {
+    expect(evaluateRisk(wide, state(), DEFAULT_POLICY).qty).toBeCloseTo((100_000 * DEFAULT_POLICY.riskPerTradePct) / 10, 6); // 50
+    expect(evaluateRisk(wide, state({ operator: true, operatorRiskPct: 0.01 }), DEFAULT_POLICY).qty).toBeCloseTo(100, 6);
+    const big = evaluateRisk(wide, state({ operator: true, operatorRiskPct: 0.5 }), DEFAULT_POLICY);
+    expect(big.approved).toBe(true);
+    expect(big.qty).toBeCloseTo((100_000 * DEFAULT_POLICY.maxPositionPct) / 100, 6); // position cap binds: 150
+    expect(big.checks.find((c) => c.name === 'operator_size')?.value).toBe(DEFAULT_POLICY.maxDailyLossPct);
+  });
+  test('the re-entry cooldown applies to strategies, not to an operator resizing a trade', () => {
+    const justExited = new Map([['coinbase:BTC-USD', NOW - 60_000]]);
+    expect(failed(evaluateRisk(wide, state({ lastExitAt: justExited }), DEFAULT_POLICY))).toContain('cooldown');
+    expect(failed(evaluateRisk(wide, state({ lastExitAt: justExited, operator: true }), DEFAULT_POLICY))).not.toContain('cooldown');
+  });
+});

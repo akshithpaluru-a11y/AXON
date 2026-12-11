@@ -129,7 +129,7 @@ post('/paper/close/:id', async (_r, p) => ({ ok: await paper.exit(p.id, 'operato
 // the operator's own paper trade (e.g. "long BTC for a week"): same risk gate and engine as the bot, strategy manual@1
 post('/paper/manual', async (req) => {
   const b = await body(req);
-  try { return await openManual({ asset: b.asset, side: b.side, days: b.days, stopPct: b.stopPct, stopAtr: b.stopAtr, targetR: b.targetR, note: b.note }); }
+  try { return await openManual({ asset: b.asset, side: b.side, days: b.days, stopPct: b.stopPct, stopAtr: b.stopAtr, targetR: b.targetR, note: b.note, size: b.size === 'max' ? 'max' : undefined, riskPct: b.riskPct }); }
   catch (e) { throw new ApiError(400, (e as Error).message); }
 });
 post('/paper/reset', () => { paper.resetAccount(ACTOR); return { ok: true }; });

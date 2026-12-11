@@ -75,6 +75,8 @@ export interface RiskState {
   sizeMult?: number;              // adaptive bet size for this strategy; clamped to (0, 1], so it can only shrink risk
   sizeReason?: string;            // why the size is below the adaptive multiplier (research evidence cap), for the audit trail
   borrowFeeRate?: number;         // shorts: modelled borrow fee per period, counted once in the cost check
+  operator?: boolean;             // the operator's own trade: the re-entry cooldown (meant against strategy churn) does not apply
+  operatorRiskPct?: number;       // operator trades: risk this share of equity instead of riskPerTradePct (at most maxDailyLossPct)
 }
 
 export interface Check { name: string; pass: boolean; detail: string; value?: number; limit?: number }
@@ -109,7 +111,7 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     add('open_positions', s.positions.length < p.maxOpenPositions, `${s.positions.length} open`, s.positions.length, p.maxOpenPositions);
     add('order_rate', s.ordersLastHour < p.maxOrdersPerHour, `${s.ordersLastHour} orders in last hour`, s.ordersLastHour, p.maxOrdersPerHour);
     const lastExit = s.lastExitAt.get(intent.instrumentId);
-    add('cooldown', !lastExit || s.now - lastExit >= p.cooldownMs, lastExit ? `last exit ${Math.round((s.now - lastExit) / 60000)}m ago` : 'none');
+    add('cooldown', !!s.operator || !lastExit || s.now - lastExit >= p.cooldownMs, lastExit ? `last exit ${Math.round((s.now - lastExit) / 60000)}m ago${s.operator ? ' (operator trade: no cooldown)' : ''}` : 'none');
     add('already_holding', !s.positions.some((x) => x.instrumentId === intent.instrumentId), 'one position per instrument');
 
     if (short) add('short_allowed', p.allowShort >= 1, p.allowShort >= 1 ? 'short entry (paper only): sell now, buy back to close; borrow fee modelled' : 'shorting is off in the risk policy (allowShort = 0)');
@@ -118,7 +120,9 @@ export function evaluateRisk(intent: OrderIntent, s: RiskState, p: RiskPolicy): 
     if (Number.isFinite(stopDist) && stopDist > 0 && s.equity > 0) {
       const m = Math.min(1, Math.max(0.01, s.sizeMult ?? 1));
       if (s.sizeMult !== undefined) add('adaptive_size', true, `bet size ${(m * 100).toFixed(0)}% of normal (can only shrink risk)${s.sizeReason ? `: ${s.sizeReason}` : ''}`, m, 1);
-      const byRisk = (s.equity * p.riskPerTradePct) / stopDist;
+      const riskPct = s.operatorRiskPct !== undefined ? Math.min(Math.max(0, s.operatorRiskPct), p.maxDailyLossPct) : p.riskPerTradePct;
+      if (s.operatorRiskPct !== undefined) add('operator_size', true, `operator trade risks ${(riskPct * 100).toFixed(2)}% of equity (policy default ${(p.riskPerTradePct * 100).toFixed(2)}%; capped at the daily loss limit and the position cap)`, riskPct, p.maxDailyLossPct);
+      const byRisk = (s.equity * riskPct) / stopDist;
       const byNotional = (s.equity * p.maxPositionPct * p.leverage) / intent.refPrice;
       qty = Math.min(byRisk, byNotional) * m; // the adaptive multiplier scales the final size (m ≤ 1)
       notional = qty * intent.refPrice;
