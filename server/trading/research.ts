@@ -9,7 +9,29 @@ import { DEFAULT_BT, type BtConfig } from './backtest';
 export interface ResearchJob { kind: 'backtest' | 'walkforward'; bars: Candle[]; strategyId: string; params?: Record<string, number>; folds?: number; cfg?: Partial<BtConfig> }
 
 let running = 0;
-export const researchStats = { runs: 0, failures: 0, lastMs: 0, maxConcurrent: 2 };
+export const researchStats = { runs: 0, failures: 0, lastMs: 0, maxConcurrent: 2, spawned: 0 };
+
+/** Sandbox workers are reused across jobs. Bun 1.3 leaks one kernel event queue (an open file) per terminated Worker:
+ *  spawning a fresh worker per job, about 1,000 an hour, ran the server into the 10,240 open-file limit after ~10 hours
+ *  (EMFILE, then a Bun segfault). A worker is now terminated only when a job times out or the worker itself fails, or
+ *  after RECYCLE_AFTER jobs so any heap growth inside it stays bounded (a few leaked files a day at most). */
+export const RECYCLE_AFTER = 2000;
+const WORKER_URL = new URL('./research-worker.ts', import.meta.url).href;
+type BunWorker = Worker & { ref(): void; unref(): void }; // Bun's Worker has ref/unref; the DOM typings do not
+interface Slot { w: BunWorker; jobs: number }
+const idle: Slot[] = [];
+function acquire(): Slot {
+  const s = idle.pop();
+  if (s) { s.w.ref(); return s; }
+  researchStats.spawned++;
+  return { w: new Worker(WORKER_URL) as BunWorker, jobs: 0 };
+}
+function release(s: Slot) {
+  s.w.onmessage = null; s.w.onerror = null;
+  if (++s.jobs >= RECYCLE_AFTER || idle.length >= researchStats.maxConcurrent) { s.w.terminate(); return; }
+  s.w.unref(); // an idle worker must not keep a script or test run alive
+  idle.push(s);
+}
 
 /** Background research may use at most this share of wall time: a job that took d ms is followed by d·(1/duty − 1) ms
  *  without background research. User-requested runs and trade reviews still run (and count). On a slow or throttled
@@ -34,15 +56,17 @@ export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<a
   if (running >= researchStats.maxConcurrent) return Promise.reject(new Error('research sandbox busy (max 2 concurrent jobs)'));
   running++;
   const t0 = performance.now();
-  const w = new Worker(new URL('./research-worker.ts', import.meta.url).href);
+  const slot = acquire();
+  const w = slot.w;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { w.terminate(); researchStats.failures++; reject(new Error(`research job timed out after ${timeoutMs}ms`)); }, timeoutMs);
+    // a timed-out or crashed worker may be mid-job or broken: it is terminated, never reused
+    const timer = setTimeout(() => { w.onmessage = null; w.onerror = null; w.terminate(); researchStats.failures++; reject(new Error(`research job timed out after ${timeoutMs}ms`)); }, timeoutMs);
     w.onmessage = (e: MessageEvent) => {
-      clearTimeout(timer); w.terminate();
+      clearTimeout(timer); release(slot);
       if (e.data.ok) { researchStats.runs++; researchStats.lastMs = e.data.ms; resolve(e.data.result); }
-      else { researchStats.failures++; reject(new Error(e.data.error)); }
+      else { researchStats.failures++; reject(new Error(e.data.error)); } // the worker caught the error itself and is fine
     };
-    w.onerror = (e) => { clearTimeout(timer); w.terminate(); researchStats.failures++; reject(new Error(e.message)); };
+    w.onerror = (e) => { clearTimeout(timer); w.onmessage = null; w.onerror = null; w.terminate(); researchStats.failures++; reject(new Error(e.message)); };
     w.postMessage(job);
   }).finally(() => {
     running--;
