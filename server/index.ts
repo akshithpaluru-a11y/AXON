@@ -2,6 +2,7 @@
 // sequence, then brings up storage, feeds, history, agents and the research sandbox.
 import { openDb, getDb, pruneHistory } from './core/db';
 import { log, now } from './core/util';
+import { startLogCap } from './core/logcap';
 import { INSTRUMENTS, ASSET_IDS, primaryId } from './core/registry';
 import { boot, waitFor } from './boot';
 import { dispatch, isLocalOrigin } from './api/http';
@@ -94,6 +95,7 @@ startWs(server as any);
 log('info', 'boot', `AXON listening on http://${HOST}:${PORT}`);
 
 async function main() {
+  startLogCap(); // first: a runaway log must never fill the disk
   await boot.run('db', async () => { const r = openDb(); return ['ok', `schema v${r.version}${r.migrated ? ` (${r.migrated} migration(s) applied, backup taken)` : ''}`]; });
   await boot.run('paper', async () => { const r = paper.init(); startReviews(); return ['ok', `${r.positions} open paper position(s); ${r.recoveredOrders} in-flight order(s) cancelled (not retried); kill switch ${paper.killed ? 'ON' : 'off'}; policy v${paper.policyVersion}`]; });
   await boot.run('registry', async () => ['ok', `${ASSET_IDS.length} assets, ${INSTRUMENTS.length} instruments across 4 venues`]);

@@ -47,9 +47,12 @@ export function paramCooldownActive(strategyId: string, t = now()): boolean {
 }
 // Kept in settings too, so the budget survives restarts (deploys, crashes, or a host that stops the machine).
 let restUntil = 0;
+/** A rest longer than this was written while the system clock ran ahead; it is cut back so research does not stop for
+ *  weeks once the clock is corrected. A real rest is at most a few times a 5-minute job. */
+export const MAX_REST_MS = 6 * 3_600_000;
 export function researchRestUntil(): number {
   try { restUntil = Math.max(restUntil, getSetting<number>('research_rest_until', 0)); } catch { /* no database (tests) */ }
-  return restUntil;
+  return (restUntil = Math.min(restUntil, now() + MAX_REST_MS));
 }
 
 export function runResearch(job: ResearchJob, timeoutMs = 5 * 60_000): Promise<any> {

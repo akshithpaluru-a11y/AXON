@@ -1,7 +1,10 @@
 // Small runtime utilities: logging, event bus, rate-limited fetch, backoff, metrics.
 
 export const now = () => Date.now();
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Timers hold at most 2^31−1 ms. A longer one fires after 1 ms and Bun prints a warning each time, so a caller looping
+ *  on a huge wait spins and floods the log (Dec 11: 8.5 million warnings, 3.3 GB, after the system clock jumped). */
+export const MAX_TIMER_MS = 2_147_483_647;
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.min(MAX_TIMER_MS, Math.max(0, ms || 0))));
 export const uid = (p = '') => p + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 export const round = (x: number, d = 8) => Math.round(x * 10 ** d) / 10 ** d;
 
@@ -47,14 +50,16 @@ export function backoff(attempt: number, base = 1000, max = 30_000) {
 }
 
 /** Per-host token bucket so REST backfills respect provider rate limits. */
-class TokenBucket {
+/** Refills on the monotonic clock. On the wall clock, the system clock jumping back 122 days (Dec 11, 02:03 UTC) left
+ *  every bucket 122 days in debt: each request waited "forever", and the overflowing timer turned that into a spin. */
+export class TokenBucket {
   private tokens: number;
-  private last = now();
+  private last = performance.now();
   constructor(private rate: number, private burst: number) { this.tokens = burst; }
   async take() {
     for (;;) {
-      const t = now();
-      this.tokens = Math.min(this.burst, this.tokens + ((t - this.last) / 1000) * this.rate);
+      const t = performance.now();
+      this.tokens = Math.min(this.burst, this.tokens + (Math.max(0, t - this.last) / 1000) * this.rate);
       this.last = t;
       if (this.tokens >= 1) { this.tokens -= 1; return; }
       await sleep(Math.ceil(((1 - this.tokens) / this.rate) * 1000));
