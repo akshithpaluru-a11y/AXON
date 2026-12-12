@@ -20,6 +20,7 @@ import { recentNews } from './news';
 import { remember } from './memory';
 import { A08label } from './intel-agents';
 import { tfMs } from '../../shared/timeframes';
+import { signalTiming, lateGraceMs } from '../trading/late-signal';
 
 export const SCORING_VERSION = 'orch-v2';
 export const SCORE_THRESHOLD = 60;
@@ -299,31 +300,40 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
     const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: reason, parts: scored.parts } });
     return { summary: `${asset} ${s.id} rejected: ${reason}`, candId: cid };
   }
-  if (now() > expiresAt) {
-    const cid = recordCandidate({ ...base, status: 'expired', reasons: { parts: scored.parts } });
-    return { summary: `${asset} ${s.id} expired before routing`, candId: cid };
-  }
   const book = hub.books.get(instrument);
   // Limit style joins the near side (post-only, maker fee, fill not guaranteed): the best bid for a long, the best
   // ask for a short. Market style crosses: pays the ask for a long, sells into the bid for a short.
   const limit = PAPER_CONFIG.orderStyle === 'limit';
   const top = limit === !short ? book?.bids[0] : book?.asks[0];
+  // On time (within signalTtlMs of the close) routes as always. A bar that reached us late (feed or internet
+  // outage) still routes within a short grace window if the price is still close to the signal's: see late-signal.ts.
+  const t = now();
+  const timing = signalTiming({
+    now: t, barTime: sig.barTime, barMs: tfMs(tf as any), ttlMs: paper.policy.signalTtlMs, sigRef: sig.ref, stop: sig.stop,
+    price: book?.valid && top ? top.p : null, priceAgeMs: book ? t - book.ts : null, maxQuoteAgeMs: paper.policy.maxQuoteAgeMs,
+  });
+  if (!timing.ok) {
+    const cid = recordCandidate({ ...base, status: 'expired', reasons: { reject: timing.reason, parts: scored.parts } });
+    return { summary: `${asset} ${s.id} expired before routing: ${timing.reason}`, candId: cid };
+  }
+  const parts: typeof scored.parts = timing.late ? [...scored.parts, { rule: timing.detail, delta: 0 }] : scored.parts;
+  if (timing.late) log('info', 'A09', `${asset} ${s.id}: ${timing.detail}`);
   if (limit && !(book?.valid && top)) {
-    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'no valid book to price a limit order', parts: scored.parts } });
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'no valid book to price a limit order', parts } });
     return { summary: `${asset} ${s.id} rejected: no valid book`, candId: cid };
   }
   const ref = book?.valid && top ? top.p : sig.ref;
   if (short ? ref <= sig.target || ref >= sig.stop : ref >= sig.target || ref <= sig.stop) {
-    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts: scored.parts } });
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts } });
     return { summary: `${asset} ${s.id} rejected: price moved past levels`, candId: cid };
   }
-  const candId = recordCandidate({ ...base, status: 'routed', reasons: { parts: scored.parts } });
+  const candId = recordCandidate({ ...base, status: 'routed', reasons: { parts } });
   const clientOrderId = 'ax-' + sha(`${s.id}|${instrument}|${sig.barTime}`).slice(0, 20);
   const res = await A07.job(`paper entry ${asset} ${s.id}`, async () => {
     const r = await paper.submitEntry({
       intent: { clientOrderId, instrumentId: instrument, asset, side: short ? 'sell' : 'buy', purpose: 'entry', refPrice: ref, stop: sig.stop, target: sig.target, strategyId: `${s.id}@${s.version}`, createdAt: now(), mode: 'paper',
         ...(limit ? { orderType: 'limit' as const, limitPrice: ref } : { orderType: 'market' as const }) },
-      agent: 'A07-execution', confidence: scored.score / 100, rationale: sig.rationale, evidence: { parts: scored.parts, signal: sig.evidence },
+      agent: 'A07-execution', confidence: scored.score / 100, rationale: sig.rationale, evidence: { parts, signal: sig.evidence },
       invalidation: `price ${short ? '>=' : '<='} ${sig.stop.toPrecision(6)}`, timeStopAt: now() + sig.maxBars * tfMs(tf as any), strategyApproved: true,
       correlations: shared.correlations[asset] ?? {}, candidateId: candId,
     });
@@ -348,9 +358,10 @@ export function startTradingAgents() {
     try { advanceShadows(a, tf, bars(a, tf)); } catch (e) { log('error', 'shadow', (e as Error).message); }
   }
   // A restart can land just after a bar closed; that bar arrives already in the seeded store, so no close event fires.
-  // Evaluate it now if it is still fresh enough to act on (onBarClose skips bars an earlier process evaluated).
+  // Evaluate it now if it is still fresh enough to act on (onBarClose skips bars an earlier process evaluated). Past
+  // the usual window, route() applies the late-signal rule: only if the price is still close to the signal's.
   for (const a of A03.cfg.assets) for (const tf of ['5m', '15m', '1h'] as const) {
-    if ((lastBarAge(a, tf) ?? Infinity) < BOOT_CATCHUP_MS) void onBarClose(a, tf).catch((e) => log('error', 'A09', (e as Error).message));
+    if ((lastBarAge(a, tf) ?? Infinity) < Math.max(BOOT_CATCHUP_MS, lateGraceMs(tfMs(tf)))) void onBarClose(a, tf).catch((e) => log('error', 'A09', (e as Error).message));
   }
   paperBus.on('risk', ({ decision, intent }) => {
     void A06.job(`gate ${intent.clientOrderId}`, async () => ({

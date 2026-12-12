@@ -46,7 +46,7 @@ export function setupsSince(since: number, price: (instrument: string) => number
     else if (c.status === 'risk_rejected' || order?.status === 'rejected') { result = 'refused'; reason = order?.reject_reason ?? 'refused by the risk gate'; }
     else if (order && (order.status === 'cancelled' || order.status === 'expired')) { result = 'unfilled'; reason = 'the limit order rested unfilled and was cancelled'; }
     else if (c.status === 'rejected') { result = 'skipped'; reason = rejectLabel(String(reasons.reject ?? 'rejected')); }
-    else if (c.status === 'expired') { result = 'skipped'; reason = 'the signal was too old to route by the time it was scored'; }
+    else if (c.status === 'expired') { result = 'skipped'; reason = reasons.reject ? String(reasons.reject) : 'the signal was too old to route by the time it was scored'; }
     else { result = 'deciding'; reason = order ? 'limit order resting at the bid' : 'being scored and checked'; }
     const short = c.direction === 'short';
     let shadow: Setup['shadow'] = null;
