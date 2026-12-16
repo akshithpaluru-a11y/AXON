@@ -1,5 +1,6 @@
 // Long price history for research (scripts/fetch-history.ts fills it): a year of 5m and 15m bars and two years of 1h
-// bars per coin, in data/history.db. The live engine never reads it; research and the deep-evidence check do.
+// bars per coin, in data/history.db. Research and the deep-evidence check read it; the live engine reads only the
+// hourly bars, for the market breadth gate (market-gate.ts) and the setups-per-day replay (setups.ts).
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';

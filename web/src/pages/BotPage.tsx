@@ -355,7 +355,14 @@ function TodayPanel() {
   return (
     <div className="panel" style={{ flex: 'none' }}>
       <div className="ph"><span className="ttl" title="every signal the live strategies fired since midnight your time, and what became of it">Today · setups and what happened</span>
+        <MarketGate m={d.market} />
         <div className="sp dim2" title={`live strategies: ${ids}; times are your local time`}>{d.coins} coins · checked {hm(d.lastCheck)} · next {hm(d.nextCheck)}</div></div>
+      {d.market && !d.market.open ? (
+        <div className="dim" style={{ padding: '7px 12px', fontSize: 11.5, lineHeight: 1.5, borderBottom: '1px solid var(--line, #1c232c)' }}>
+          <b style={{ color: '#fff' }}>New buys are paused.</b> Only {pct(d.market.above50, 0, false)} of the coins are above their 50-day average, and the bot buys again once {pct(d.market.needs, 0, false)} are.
+          Setups still show below and are followed as if taken, so you can see what the pause skipped. Open trades are managed as usual.
+        </div>
+      ) : null}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,1fr)', gap: 0 }}>
         <div style={{ minWidth: 0 }}>
           {d.setups.length ? (
@@ -393,6 +400,21 @@ function TodayPanel() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The market breadth gate: the live strategies only buy while enough coins are above their 50-day average. */
+function MarketGate({ m }: { m: any }) {
+  if (!m) return null;
+  const tip = `${m.reason}. The live strategies buy breakouts, and over two years of tests they lost money when most coins were below their 50-day average, so new buys wait until at least ${pct(m.needs, 0, false)} are above it. Measured at every hourly close.${m.up?.length ? ` Above now: ${m.up.join(', ')}.` : ''}`;
+  const box = { marginLeft: 10, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, whiteSpace: 'nowrap', flex: 'none' } as const;
+  if (m.above50 == null) return <span className="dim2" style={box} title={tip}>market filter: no data</span>;
+  // when paused, the note under the header says why; when buying, the reading fits beside the badge
+  return (
+    <span style={box} title={tip}>
+      <Badge s={m.open ? 'ok' : 'blocked'}>{m.open ? 'BUYING' : 'BUYS PAUSED'}</Badge>
+      {m.open ? <span className="dim2">{pct(m.above50, 0, false)} above 50d</span> : null}
+    </span>
   );
 }
 

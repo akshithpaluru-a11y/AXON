@@ -1,0 +1,124 @@
+// The market breadth gate (market-gate.ts): strategies open new longs only while at least 30% of the coins close above
+// their 50-day average, measured on the long history topped up with the bars in memory. When breadth can't be measured
+// the gate stays open. Signals it holds back are tagged, and they don't count toward retiring a strategy.
+import { beforeAll, describe, expect, test } from 'bun:test';
+import type { Candle } from '../shared/types';
+import { measureBreadth, marketBreadth, gateEntry, MARKET_GATE } from '../server/trading/market-gate';
+import { openDb, getDb, j } from '../server/core/db';
+import { classifyCandidate, demotionStatus, DEMOTION_RULES } from '../server/trading/shadow';
+
+const H = 3_600_000, DAY = 86_400_000;
+const N = MARKET_GATE.smaBars;
+const END = 1_000 * DAY; // open time of the last closed bar in these tests
+
+/** n hourly bars ending at `end`, flat at 100 and then a last close of `last`. */
+const series = (last: number, n = N + 10, end = END): Candle[] =>
+  Array.from({ length: n }, (_, i) => { const t = end - (n - 1 - i) * H, c = i === n - 1 ? last : 100; return { t, o: c, h: c, l: c, c, v: 1 }; });
+
+const coins = (k: number) => Array.from({ length: k }, (_, i) => `C${i}`);
+/** `up` of the coins end above their average; the rest below. All bars come from "history". */
+function market(total: number, up: number) {
+  const hist = new Map(coins(total).map((a, i) => [a, series(i < up ? 110 : 90)]));
+  return { coins: coins(total), load: (a: string, _tf: string, from: number) => (hist.get(a) ?? []).filter((c) => c.t >= from), live: () => [] as Candle[] };
+}
+
+describe('measuring breadth', () => {
+  test('counts the coins whose last close is above the average of their last 1,200 hourly closes', () => {
+    const m = market(20, 12);
+    const b = measureBreadth(END, m.coins, m.live, m.load);
+    expect(b.n).toBe(20);
+    expect(b.above50).toBeCloseTo(0.6, 10);
+    expect(b.up).toEqual(coins(12));
+    expect(b.open).toBe(true);
+  });
+
+  test('under 30% of coins above: longs are held back, shorts are not', () => {
+    const m = market(20, 5);
+    const b = measureBreadth(END, m.coins, m.live, m.load);
+    expect(b.above50).toBeCloseTo(0.25, 10);
+    expect(b.open).toBe(false);
+    const long = gateEntry('long', b);
+    expect(long.ok).toBe(false);
+    expect(long.reason).toBe('market_breadth: 25% of 20 coins above their 50-day average (needs 30%)');
+    expect(gateEntry('short', b).ok).toBe(true);
+  });
+
+  test('exactly 30% is enough', () => {
+    const m = market(20, 6);
+    expect(measureBreadth(END, m.coins, m.live, m.load).open).toBe(true);
+  });
+
+  test('too few coins with 50 days of bars: unknown, and the gate stays open', () => {
+    const m = market(9, 0);
+    const b = measureBreadth(END, m.coins, m.live, m.load);
+    expect(b.above50).toBeNull();
+    expect(b.open).toBe(true);
+    expect(gateEntry('long', b).ok).toBe(true);
+    expect(b.reason).toContain('unknown');
+  });
+
+  test('history that stops early is topped up with the bars in memory', () => {
+    // history ends 200 bars before END; memory holds the last 300 (the store after a restart)
+    const full = coins(12).map((_, i) => series(i < 6 ? 110 : 90));
+    const load = (a: string, _tf: string, from: number) => full[Number(a.slice(1))].filter((c) => c.t >= from && c.t <= END - 200 * H);
+    const live = (a: string) => full[Number(a.slice(1))].slice(-300);
+    const b = measureBreadth(END, coins(12), live, load);
+    expect(b.n).toBe(12);
+    expect(b.above50).toBeCloseTo(0.5, 10);
+    // without the bars in memory no coin has a bar near END, so nothing can be measured
+    expect(measureBreadth(END, coins(12), () => [], load).n).toBe(0);
+  });
+
+  test('a hole between a stale history file and the bars in memory leaves that coin out', () => {
+    const full = series(110, N + 2000);
+    const load = (_a: string, _tf: string, from: number) => full.filter((c) => c.t >= from && c.t <= END - 900 * H);
+    const live = () => full.slice(-300); // a 600-hour hole: 1,200 bars now span about 75 days
+    expect(measureBreadth(END, ['A'], live, load).n).toBe(0);
+  });
+
+  test("a coin whose bar for this hour isn't in yet uses the hour before", () => {
+    const m = market(10, 10);
+    const lagging = (a: string, tf: string, from: number) => (a === 'C0' ? m.load(a, tf, from).filter((c) => c.t < END) : m.load(a, tf, from));
+    const b = measureBreadth(END, m.coins, m.live, lagging);
+    expect(b.n).toBe(10);
+    expect(b.up).not.toContain('C0'); // its previous close (100) is not above its average
+  });
+
+  test('marketBreadth measures the last closed hour and measures again as more bars arrive', () => {
+    const m = market(12, 12);
+    let calls = 0;
+    const load = (a: string, tf: string, from: number) => { calls++; return m.load(a, tf, from); };
+    const t = END + H + 5_000; // a few seconds after the bar opening at END closed
+    const a = marketBreadth(t, m.coins, m.live, load);
+    expect(a.barT).toBe(END);
+    expect(a.open).toBe(true);
+    const before = calls;
+    marketBreadth(t + 1_000, m.coins, m.live, load);
+    expect(calls).toBe(before); // cached
+    const one = new Map([['C0', series(110)]]);
+    marketBreadth(t + 2_000, m.coins, (x) => one.get(x) ?? [], load);
+    expect(calls).toBeGreaterThan(before); // C0's bar for the hour arrived in memory: measured again
+  });
+});
+
+describe('signals the gate holds back', () => {
+  beforeAll(() => { openDb(':memory:'); });
+
+  test('are tagged market_breadth on the shadow record', () => {
+    getDb().query('INSERT INTO candidates (id, ts, instrument, strategy, direction, score, status, reasons, evidence, costs, expires_at, order_id, regime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('cg', Date.now(), 'coinbase:BTC-USD', 'x@1', 'long', 70, 'rejected', j({ reject: 'market_breadth: 5% of 40 coins above their 50-day average (needs 30%)' }), j({}), null, Date.now(), null, null);
+    expect(classifyCandidate('cg')).toEqual({ outcome: 'blocked', blockedBy: 'market_breadth' });
+  });
+
+  test("don't count toward retiring the strategy; everything else still does", () => {
+    const ins = (id: string, ret: number, blockedBy: string | null) =>
+      getDb().query("INSERT INTO shadow_trades (id, ts, strategy_id, stage, status, ret, ret_fut, outcome, blocked_by) VALUES (?,?,?,'paper','closed',?,?,?,?)")
+        .run(id, Date.now() - H, 'gated', ret, ret, blockedBy ? 'blocked' : 'traded', blockedBy);
+    for (let k = 0; k < 40; k++) ins(`g${k}`, -0.006, 'market_breadth'); // a long falling market, all held back
+    const held = demotionStatus([{ id: 'gated', stage: 'paper', approved_at: Date.now() - DAY }])[0];
+    expect(held.shadow.closed).toBe(0);
+    expect(held.demote).toBe(false);
+    for (let k = 0; k < DEMOTION_RULES.minTrades; k++) ins(`s${k}`, -0.006, 'score'); // losers held back by scoring still count
+    expect(demotionStatus([{ id: 'gated', stage: 'paper', approved_at: Date.now() - DAY }])[0].demote).toBe(true);
+  });
+});

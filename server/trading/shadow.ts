@@ -106,6 +106,10 @@ const pfOf = (sh: { profitFactor: number | null; wins: number; closed: number })
 /** The deep verdict in a few words, for decisions and the BOT page. */
 export const deepBrief = (d: DeepResult | null) => (d ? { verdict: d.verdict, reason: d.reason, halves: d.halves.map((h) => ({ n: h.n, avgR: h.avgR })),
   edge: d.edge, pf: d.all.pf, positiveCoins: d.positiveCoins, coins: d.coins, from: d.from, to: d.to } : null);
+/** Signals the market breadth gate held back (market-gate.ts) are still followed and shown, but they don't count toward
+ *  promotion, retirement or bet-size caps: the strategy never takes them, so a long falling market would otherwise
+ *  retire a strategy for trades the gate kept it out of. Every other blocker still counts, as before. */
+const COUNTS = "AND COALESCE(blocked_by, '') != 'market_breadth'";
 const GAP_BARS = 3; // a hole this many bars wide in the bar store voids the shadow instead of guessing through it
 
 interface Row {
@@ -151,6 +155,7 @@ export function classifyCandidate(candidateId: string | null): { outcome: string
   }
   let reject = '';
   try { reject = String(JSON.parse(c.reasons)?.reject ?? ''); } catch { /* malformed reasons: leave unclassified */ }
+  if (reject.startsWith('market_breadth')) return { outcome: 'blocked', blockedBy: 'market_breadth' };
   if (reject.startsWith('regime_mismatch')) return { outcome: 'blocked', blockedBy: 'regime' };
   if (reject.startsWith('score ')) return { outcome: 'blocked', blockedBy: 'score' };
   if (reject.startsWith('no valid book')) return { outcome: 'blocked', blockedBy: 'no_book' };
@@ -239,7 +244,7 @@ export function evidenceSizeCap(strategyId: string): EvidenceCap {
   if (deep?.verdict === 'negative') return { cap: E.cap, reason: `a year of history says it loses (${deep.reason}); bets capped at ${E.cap * 100}%`, research: wf, shadow: null };
   const losing = wf.assets >= E.minResearchAssets && wf.trades >= E.minResearchTrades && wf.profitFactor !== null && wf.profitFactor < E.maxProfitFactor;
   if (!losing) return { cap: 1, reason: null, research: wf, shadow: null };
-  const rows = getDb().query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')")
+  const rows = getDb().query(`SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending') ${COUNTS}`)
     .all(id, now() - R.lookbackDays * 86_400_000) as Costed[];
   const sh = summarize(rows.map(atVenue));
   const history = `walk-forward PF ${wf.profitFactor!.toFixed(2)} over ${wf.trades} out-of-sample trades on ${wf.assets} coins`;
@@ -254,7 +259,7 @@ export function promotionStatus(strategies: StratRef[]) {
   const R = PROMOTION_RULES;
   return strategies.filter((s) => s.stage === 'research' || s.stage === 'retired').map((s) => {
     const since = Math.max(s.approved_at ?? 0, now() - R.lookbackDays * 86_400_000);
-    const rows = db.query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Costed[];
+    const rows = db.query(`SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending') ${COUNTS}`).all(s.id, since) as Costed[];
     const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);
     const deep = deepResult(s.id, s.params);
@@ -275,7 +280,7 @@ export function demotionStatus(strategies: StratRef[]) {
   const D = DEMOTION_RULES;
   return strategies.filter((s) => s.stage === 'paper').map((s) => {
     const since = Math.max(s.approved_at ?? 0, now() - D.lookbackDays * 86_400_000);
-    const rows = db.query("SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending')").all(s.id, since) as Costed[];
+    const rows = db.query(`SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending') ${COUNTS}`).all(s.id, since) as Costed[];
     const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);
     const researchSaysWins = wf.assets >= PROMOTION_RULES.minResearchAssets && (wf.expectancy ?? 0) > 0;

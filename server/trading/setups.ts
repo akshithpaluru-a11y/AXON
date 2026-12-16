@@ -24,6 +24,7 @@ export interface Setup {
 }
 
 const REJECT_LABEL: [RegExp, (m: string) => string][] = [
+  [/^market_breadth: /, (m) => `market too weak: ${m.replace(/^market_breadth: /, '')}`],
   [/^regime_mismatch/, () => 'wrong market type for this strategy'],
   [/^score (\d+) < (\d+)/, (m) => m.replace(/^score (\d+) < (\d+).*/, 'score $1 under the $2 needed')],
   [/^insufficient data/, (m) => m],

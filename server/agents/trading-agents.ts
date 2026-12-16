@@ -8,7 +8,7 @@ import { computeFeatures } from '../analytics/features';
 import { hub } from '../market/hub';
 import { getDb, getSetting, setSetting, j } from '../core/db';
 import { now, sha, uid, log } from '../core/util';
-import { primaryId } from '../core/registry';
+import { primaryId, ASSET_IDS } from '../core/registry';
 import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
@@ -21,10 +21,12 @@ import { remember } from './memory';
 import { A08label } from './intel-agents';
 import { tfMs } from '../../shared/timeframes';
 import { signalTiming, lateGraceMs } from '../trading/late-signal';
+import { marketBreadth, gateEntry, MARKET_GATE } from '../trading/market-gate';
 
-export const SCORING_VERSION = 'orch-v2';
+export const SCORING_VERSION = 'orch-v3';
 export const SCORE_THRESHOLD = 60;
 export const SCORING_RULES = [
+  `market breadth (longs only): HOLD BACK unless ${MARKET_GATE.minAbove50 * 100}% of coins close above their 50-day average (market_breadth)`,
   'base 50',
   '+15 strategy regime matches current trend regime; otherwise REJECT (regime_mismatch)',
   '+10 multi-timeframe trend aligned with the trade (up for longs, down for shorts); -15 aligned against it',
@@ -294,7 +296,16 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   const scored = scoreSignal(asset, s, sig.direction);
   const regime = shared.regimes.get(asset)?.trend;
   const expiresAt = sig.barTime + tfMs(tf as any) + paper.policy.signalTtlMs;
-  const base = { instrument, strategy: `${s.id}@${s.version}`, direction: sig.direction, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION }, expiresAt, regime };
+  const breadth = marketBreadth(now(), ASSET_IDS, bars);
+  const gate = gateEntry(sig.direction, breadth);
+  const market = { above50: breadth.above50, coins: breadth.n, open: breadth.open, barT: breadth.barT };
+  const base = { instrument, strategy: `${s.id}@${s.version}`, direction: sig.direction, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION, market }, expiresAt, regime };
+  // The market breadth gate goes first, so every signal it holds back is tagged with it: the shadow record and the
+  // auto-retire rule keep those apart from the trades the strategy really takes (shadow.ts).
+  if (!gate.ok) {
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: gate.reason, parts: scored.parts, ...(scored.reject ? { scoreReject: scored.reject } : {}) } });
+    return { summary: `${asset} ${s.id} held back: ${gate.reason}`, candId: cid };
+  }
   if (scored.reject || scored.score < SCORE_THRESHOLD) {
     const reason = scored.reject ?? `score ${scored.score} < ${SCORE_THRESHOLD}`;
     const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: reason, parts: scored.parts } });
