@@ -67,7 +67,8 @@ await Promise.all(Array.from({ length: lanes }, async () => {
 // Keep earlier results for strategies not re-run (--only) or whose worker failed this time.
 const prev: DeepFile | null = existsSync(DEEP_FILE) ? JSON.parse(readFileSync(DEEP_FILE, 'utf8')) : null;
 const file: DeepFile = {
-  ts: Date.now(), venue: EXEC.venue,
+  // A --only re-check keeps the last full run's time: a full run is due 24h after it, however many re-checks happen.
+  ts: Date.now(), fullTs: only ? (prev?.fullTs ?? 0) : Date.now(), venue: EXEC.venue,
   costs: { makerFee: EXEC.makerFee, takerFee: EXEC.takerFee, slippageBps: SLIPPAGE_BPS, roundTrip: ROUND_TRIP_COST, timeExit: TIME_EXIT.mode },
   rules: DEEP_RULES, results: { ...(prev?.results ?? {}), ...results },
 };

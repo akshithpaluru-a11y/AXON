@@ -38,6 +38,15 @@ export async function seedBars(assets = ASSET_IDS) {
   return ok;
 }
 
+/** How many closed bars to ask for so a refresh also fills a hole left by an outage or sleep: at least 5, up to the
+ *  300 Coinbase returns per request. A fixed 5 left a 1h hole after a 3.4h internet drop on 2026-12-16 (filled only
+ *  because the server happened to restart), and the 168-bar breakout window would have read across it. */
+export function barsToFetch(lastT: number | undefined, tf: Timeframe, t: number): number {
+  if (lastT == null) return 300;
+  const missing = Math.ceil((bucketStart(tf, t) - lastT) / tfMs(tf));
+  return Math.min(300, Math.max(5, missing + 1));
+}
+
 /** On each bucket boundary (+3s for venue finalization) fetch the newly closed bar(s) and emit `close`. */
 export function startBarLoop(assets = ASSET_IDS) {
   let stopped = false;
@@ -51,8 +60,8 @@ export function startBarLoop(assets = ASSET_IDS) {
       for (const tf of due) {
         for (const a of assets) {
           try {
-            const fresh = await fetchClosed(a, tf, 5);
             const prev = bars(a, tf);
+            const fresh = await fetchClosed(a, tf, barsToFetch(prev.at(-1)?.t, tf, now()));
             const lastT = prev.at(-1)?.t ?? -Infinity;
             const merged = mergeCandles(prev, fresh).slice(-1000);
             store.set(key(a, tf), merged);

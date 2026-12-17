@@ -5,7 +5,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { log, now } from '../core/util';
-import { readDeepEvidence, staleDeep } from './deep-evidence';
+import { readDeepEvidence, staleDeep, type DeepFile } from './deep-evidence';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const LOG = join(ROOT, 'data', 'deep-refresh.log');
@@ -13,14 +13,22 @@ export const DEEP_REFRESH = { fullEveryMs: 24 * 3600_000, retryAfterMs: 30 * 60_
 let running: Subprocess | null = null;
 let lastStart = 0;
 
+type Strat = { id: string; params?: Record<string, number> | null };
+
+/** What is due: a full refresh 24h after the last full one (not after the last re-check: research re-checks a tuned
+ *  strategy every hour or so, and keying off the file's write time stopped the history top-up for days), else a
+ *  re-check of the strategies whose parameters changed. */
+export function refreshDue(f: DeepFile | null, strategies: Strat[], t: number): { full: boolean; stale: string[] } {
+  const full = !f || t - (f.fullTs ?? 0) >= DEEP_REFRESH.fullEveryMs;
+  return { full, stale: full ? [] : staleDeep(strategies) };
+}
+
 /** Start a refresh if one is due. Returns what it started, or why it did not. */
-export function maybeRefreshDeep(strategies: { id: string; params?: Record<string, number> | null }[], t = now()): string {
+export function maybeRefreshDeep(strategies: Strat[], t = now()): string {
   if (process.env.AXON_DEEP_REFRESH === 'off') return 'off';
   if (running) return 'running';
   if (t - lastStart < DEEP_REFRESH.retryAfterMs) return 'waiting';
-  const f = readDeepEvidence();
-  const full = !f || t - f.ts >= DEEP_REFRESH.fullEveryMs;
-  const stale = full ? [] : staleDeep(strategies);
+  const { full, stale } = refreshDue(readDeepEvidence(), strategies, t);
   if (!full && !stale.length) return 'fresh';
   const bun = process.execPath;
   const cmd = full ? `"${bun}" scripts/fetch-history.ts && "${bun}" scripts/deep-evidence.ts` : `"${bun}" scripts/deep-evidence.ts --only ${stale.join(',')}`;

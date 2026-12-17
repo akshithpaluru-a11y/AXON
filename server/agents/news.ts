@@ -100,9 +100,11 @@ const recent: { id: string; fp: string[]; cluster: string; ts: number }[] = [];
 export const newsStats = { fetched: 0, inserted: 0, duplicates: 0, clustered: 0, feedErrors: {} as Record<string, string> };
 
 /** A feed that keeps failing (CoinDesk answers almost every poll with HTTP 429) rests for 10 min, doubling per failure up
- *  to 6 h, instead of being hit, and logged, on every poll. One success clears it. */
-export const FEED_REST_MIN_MS = 10 * 60_000, FEED_REST_MAX_MS = 6 * 3_600_000;
-export const feedRest = new Map<string, { fails: number; until: number }>();
+ *  to 6 h, instead of being hit, and logged, on every poll. The count is forgotten only after 6 h with no failure: CoinDesk
+ *  lets one poll through after each rest and refuses the next, and clearing on that one success kept it at 10 min (908
+ *  refusals in the log by Dec 17). */
+export const FEED_REST_MIN_MS = 10 * 60_000, FEED_REST_MAX_MS = 6 * 3_600_000, FEED_FORGET_MS = 6 * 3_600_000;
+export const feedRest = new Map<string, { fails: number; until: number; last: number }>();
 export function feedRestMs(fails: number) { return Math.min(FEED_REST_MAX_MS, FEED_REST_MIN_MS * 2 ** Math.max(0, fails - 1)); }
 
 export async function ingestNews(): Promise<NewsItem[]> {
@@ -120,7 +122,8 @@ export async function ingestNews(): Promise<NewsItem[]> {
       const xml = await fetchJson<string>(feed.url, { text: true, timeoutMs: 10_000, retries: 1 });
       anyOk = true;
       delete newsStats.feedErrors[feed.id];
-      feedRest.delete(feed.id);
+      const r = feedRest.get(feed.id);
+      if (r && now() - r.last < FEED_FORGET_MS) r.until = 0; else feedRest.delete(feed.id);
       for (const it of parseRss(xml).slice(0, 40)) {
         newsStats.fetched++;
         const id = sha(it.link).slice(0, 24);
@@ -152,8 +155,9 @@ export async function ingestNews(): Promise<NewsItem[]> {
         fresh.push(item);
       }
     } catch (e) {
-      const fails = (feedRest.get(feed.id)?.fails ?? 0) + 1, rest = feedRestMs(fails);
-      feedRest.set(feed.id, { fails, until: now() + rest });
+      const prev = feedRest.get(feed.id);
+      const fails = (prev && now() - prev.last < FEED_FORGET_MS ? prev.fails : 0) + 1, rest = feedRestMs(fails);
+      feedRest.set(feed.id, { fails, until: now() + rest, last: now() });
       newsStats.feedErrors[feed.id] = `${(e as Error).message} (resting ${Math.round(rest / 60_000)} min)`;
       log('warn', 'news', `${feed.id}: ${(e as Error).message}; resting ${Math.round(rest / 60_000)} min`);
     }

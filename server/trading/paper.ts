@@ -568,6 +568,9 @@ class PaperEngine {
     this.peakEquity = Math.max(this.peakEquity, e.equity);
     getDb().query('INSERT OR REPLACE INTO equity_snapshots (ts, mode, equity, cash, unrealized, realized, exposure) VALUES (?,?,?,?,?,?,?)')
       .run(Math.floor(now() / 60_000) * 60_000, 'paper', e.equity, e.cash, e.unrealized, e.realized, e.exposure);
+    // best / worst move so far, saved each minute: they were written only at close, so a restart reset them to 0
+    const save = getDb().query('UPDATE positions SET mfe=?, mae=? WHERE id=?');
+    for (const p of this.positions.values()) save.run(p.mfe, p.mae, p.id);
     this.persistAccount();
   }
 

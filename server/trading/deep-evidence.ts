@@ -28,7 +28,9 @@ export interface DeepResult {
   byCoin: Record<string, { n: number; sumR: number }>; exits: Record<string, number>;
   verdict: Verdict; reason: string; secs: number;
 }
-export interface DeepFile { ts: number; venue: string; costs: Record<string, number | string>; rules: typeof DEEP_RULES; results: Record<string, DeepResult> }
+/** ts: when the file was last written (a full run or a --only re-check). fullTs: when the last full run finished, the
+ *  one that also tops up data/history.db; the daily refresh keys off it, so re-checks never postpone the top-up. */
+export interface DeepFile { ts: number; fullTs?: number; venue: string; costs: Record<string, number | string>; rules: typeof DEEP_RULES; results: Record<string, DeepResult> }
 
 export function stats(rs: number[]): Stats {
   let gw = 0, gl = 0, win = 0, sum = 0;

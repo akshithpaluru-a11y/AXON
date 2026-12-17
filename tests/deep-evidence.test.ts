@@ -7,6 +7,7 @@ import type { StrategyDef, StrategySignal } from '../server/trading/strategies';
 import type { SignalCache } from '../server/trading/backtest';
 import { openDb, getDb } from '../server/core/db';
 import { promotionStatus, demotionStatus, evidenceSizeCap, EVIDENCE_RULES, DEEP_RULES_USE, PROMOTION_RULES } from '../server/trading/shadow';
+import { refreshDue } from '../server/trading/deep-refresh';
 
 const S = (n: number, avgR: number): Stats => ({ n, avgR, pf: null, win: 0.5, sumR: n * avgR });
 
@@ -150,4 +151,29 @@ test('stats', () => {
   expect(s.avgR).toBeCloseTo(0.5, 9);
   expect(s.pf).toBeCloseTo(3, 9);
   expect(s.win).toBe(0.5);
+});
+
+describe('the daily history top-up', () => {
+  const H = 3600_000, t = Date.UTC(2026, 11, 17, 8);
+  const f = (fullAgoH: number | null, writtenAgoH: number, params = { a: 1 }): DeepFile =>
+    ({ ...file([deep('s', 'robust', params)]), ts: t - writtenAgoH * H, ...(fullAgoH == null ? {} : { fullTs: t - fullAgoH * H }) });
+  afterAll(() => setDeepEvidenceOverride(undefined));
+
+  test('is due 24h after the last full run, even when a re-check wrote the file an hour ago', () => {
+    const file = f(30, 1);
+    setDeepEvidenceOverride(file);
+    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t).full).toBe(true);
+  });
+  test('is not due within 24h of a full run; a tuned strategy is re-checked instead', () => {
+    const file = f(5, 1);
+    setDeepEvidenceOverride(file);
+    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t)).toEqual({ full: false, stale: [] });
+    expect(refreshDue(file, [{ id: 's', params: { a: 2 } }], t)).toEqual({ full: false, stale: ['s'] });
+  });
+  test('a file written before full runs were tracked gets a full run straight away', () => {
+    const file = f(null, 1);
+    setDeepEvidenceOverride(file);
+    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t).full).toBe(true);
+    expect(refreshDue(null, [], t).full).toBe(true);
+  });
 });

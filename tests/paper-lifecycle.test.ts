@@ -176,9 +176,15 @@ describe('paper trade lifecycle', () => {
     setBook(id, 99.99, 100.01);
     const { orderId } = await paper.submitEntry(req(id));
     const cash = paper.cash;
+    const open = [...paper.positions.values()].find((p) => p.entry_order_id === orderId)!;
+    open.mfe = 0.05; open.mae = -0.02; // best / worst move so far, saved by the minute snapshot
+    paper.snapshotEquity();
     paper.positions.clear();
     paper.init();
-    expect([...paper.positions.values()].some((p) => p.entry_order_id === orderId)).toBe(true);
+    const back = [...paper.positions.values()].find((p) => p.entry_order_id === orderId);
+    expect(back).toBeDefined();
+    expect(back!.mfe).toBe(0.05);
+    expect(back!.mae).toBe(-0.02);
     expect(paper.cash).toBeCloseTo(cash, 6);
     await paper.flattenAll('test');
   });
