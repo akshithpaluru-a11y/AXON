@@ -162,18 +162,20 @@ describe('the daily history top-up', () => {
   test('is due 24h after the last full run, even when a re-check wrote the file an hour ago', () => {
     const file = f(30, 1);
     setDeepEvidenceOverride(file);
-    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t).full).toBe(true);
+    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t, true).full).toBe(true);
   });
   test('is not due within 24h of a full run; a tuned strategy is re-checked instead', () => {
     const file = f(5, 1);
     setDeepEvidenceOverride(file);
-    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t)).toEqual({ full: false, stale: [] });
-    expect(refreshDue(file, [{ id: 's', params: { a: 2 } }], t)).toEqual({ full: false, stale: ['s'] });
+    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t, true)).toEqual({ full: false, stale: [] });
+    expect(refreshDue(file, [{ id: 's', params: { a: 2 } }], t, true)).toEqual({ full: false, stale: ['s'] });
+    // the history file is gone: rebuild it, whatever the clock says
+    expect(refreshDue(file, [{ id: 's', params: { a: 2 } }], t, false).full).toBe(true);
   });
   test('a file written before full runs were tracked gets a full run straight away', () => {
     const file = f(null, 1);
     setDeepEvidenceOverride(file);
-    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t).full).toBe(true);
-    expect(refreshDue(null, [], t).full).toBe(true);
+    expect(refreshDue(file, [{ id: 's', params: { a: 1 } }], t, true).full).toBe(true);
+    expect(refreshDue(null, [], t, true).full).toBe(true);
   });
 });

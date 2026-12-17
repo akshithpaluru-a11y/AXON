@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { log, now } from '../core/util';
 import { readDeepEvidence, staleDeep, type DeepFile } from './deep-evidence';
+import { historyAvailable } from './history';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const LOG = join(ROOT, 'data', 'deep-refresh.log');
@@ -15,11 +16,12 @@ let lastStart = 0;
 
 type Strat = { id: string; params?: Record<string, number> | null };
 
-/** What is due: a full refresh 24h after the last full one (not after the last re-check: research re-checks a tuned
+/** What is due: a full refresh when the history file is missing or 24h after the last full one (not after the last re-check: research re-checks a tuned
  *  strategy every hour or so, and keying off the file's write time stopped the history top-up for days), else a
  *  re-check of the strategies whose parameters changed. */
-export function refreshDue(f: DeepFile | null, strategies: Strat[], t: number): { full: boolean; stale: string[] } {
-  const full = !f || t - (f.fullTs ?? 0) >= DEEP_REFRESH.fullEveryMs;
+export function refreshDue(f: DeepFile | null, strategies: Strat[], t: number, hasHistory = historyAvailable()): { full: boolean; stale: string[] } {
+  // no history file (it went missing on Dec 17): a full refresh rebuilds it; a re-check alone would just fail
+  const full = !f || !hasHistory || t - (f.fullTs ?? 0) >= DEEP_REFRESH.fullEveryMs;
   return { full, stale: full ? [] : staleDeep(strategies) };
 }
 

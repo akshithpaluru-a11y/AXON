@@ -18,7 +18,7 @@ import { startKraken, krakenStats, KRAKEN_BOOK_ASSETS } from './adapters/kraken'
 import { startBinanceUS } from './adapters/binanceus';
 import { startKrakenFutures, perps } from './adapters/krakenfut';
 import { startMacro, macro } from './adapters/macro';
-import { seedBars, startBarLoop, bars } from './analytics/bars';
+import { seedBars, startBarLoop, deepenHourly, bars } from './analytics/bars';
 import { seedMinuteStores, reconcileMinutes } from './market/candles';
 import { startHeatmapRecorder } from './market/flow';
 import { startAlerts } from './market/alerts';
@@ -136,6 +136,7 @@ async function main() {
     boot.run('bars', async () => {
       const n = await seedBars();
       startBarLoop();
+      void deepenHourly(); // the market filter's 50-day average, from memory (bars.ts)
       return [n >= 60 ? 'ok' : n > 0 ? 'warn' : 'fail', `${n}/64 series loaded (${bars('BTC', '5m').length} BTC 5m bars)`];
     }),
   ]);

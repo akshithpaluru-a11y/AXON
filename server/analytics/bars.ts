@@ -14,6 +14,10 @@ export const barBus = new Bus<{ close: { asset: string; tf: Timeframe; bar: Cand
 export const barStats = { fetches: 0, failures: 0, lastCycle: 0 };
 
 const key = (a: string, tf: Timeframe) => `${a}|${tf}`;
+/** Bars kept per series. 1h keeps 1300 so the market filter's 50-day average (1200 hourly closes, market-gate.ts) can be
+ *  measured from memory alone: on Dec 17 data/history.db went missing and the filter, which read it, quietly opened. */
+export const HOURLY_DEPTH = 1250;
+export const barCap = (tf: Timeframe) => (tf === '1h' ? 1300 : 1000);
 export function bars(asset: string, tf: Timeframe): Candle[] { return store.get(key(asset, tf)) ?? []; }
 export function lastBarAge(asset: string, tf: Timeframe) {
   const b = bars(asset, tf).at(-1);
@@ -35,6 +39,21 @@ export async function seedBars(assets = ASSET_IDS) {
       catch (e) { barStats.failures++; log('warn', 'bars', `seed ${a} ${tf}: ${(e as Error).message}`); }
     }
   }
+  return ok;
+}
+
+/** After boot, deepen each coin's hourly series to HOURLY_DEPTH bars (5 requests a coin, about 35 s for 40 coins at the
+ *  Coinbase rate limit). Run in the background so boot is no slower; bars already in memory win any overlap. */
+export async function deepenHourly(assets = ASSET_IDS) {
+  let ok = 0;
+  for (const a of assets) {
+    try {
+      const deep = await fetchClosed(a, '1h', HOURLY_DEPTH);
+      store.set(key(a, '1h'), mergeCandles(deep, bars(a, '1h')).slice(-barCap('1h')));
+      ok++;
+    } catch (e) { barStats.failures++; log('warn', 'bars', `deepen ${a} 1h: ${(e as Error).message}`); }
+  }
+  log(ok === assets.length ? 'info' : 'warn', 'bars', `hourly bars deepened to ${HOURLY_DEPTH} for ${ok}/${assets.length} coins`);
   return ok;
 }
 
@@ -63,7 +82,7 @@ export function startBarLoop(assets = ASSET_IDS) {
             const prev = bars(a, tf);
             const fresh = await fetchClosed(a, tf, barsToFetch(prev.at(-1)?.t, tf, now()));
             const lastT = prev.at(-1)?.t ?? -Infinity;
-            const merged = mergeCandles(prev, fresh).slice(-1000);
+            const merged = mergeCandles(prev, fresh).slice(-barCap(tf));
             store.set(key(a, tf), merged);
             // one close event per refresh for the newest closed bar: a backfill after a gap or sleep brings many
             // bars at once, and strategies evaluate the trailing window, so earlier bars need no event

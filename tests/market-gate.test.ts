@@ -6,6 +6,7 @@ import type { Candle } from '../shared/types';
 import { measureBreadth, marketBreadth, gateEntry, MARKET_GATE } from '../server/trading/market-gate';
 import { openDb, getDb, j } from '../server/core/db';
 import { classifyCandidate, demotionStatus, DEMOTION_RULES } from '../server/trading/shadow';
+import { HOURLY_DEPTH, barCap } from '../server/analytics/bars';
 
 const H = 3_600_000, DAY = 86_400_000;
 const N = MARKET_GATE.smaBars;
@@ -98,6 +99,30 @@ describe('measuring breadth', () => {
     const one = new Map([['C0', series(110)]]);
     marketBreadth(t + 2_000, m.coins, (x) => one.get(x) ?? [], load);
     expect(calls).toBeGreaterThan(before); // C0's bar for the hour arrived in memory: measured again
+  });
+
+  test('with no history file, 1,250 hourly bars in memory are enough (as kept since Dec 17)', () => {
+    const live = new Map(coins(20).map((a, i) => [a, series(i < 4 ? 110 : 90, HOURLY_DEPTH)]));
+    const b = measureBreadth(END, coins(20), (a) => live.get(a) ?? [], () => []);
+    expect(b.n).toBe(20);
+    expect(b.above50).toBeCloseTo(0.2, 10);
+    expect(b.open).toBe(false);
+    expect(barCap('1h')).toBeGreaterThanOrEqual(HOURLY_DEPTH);
+    expect(HOURLY_DEPTH).toBeGreaterThan(N);
+  });
+
+  test('an unknown result is measured again after 5 minutes, not cached for the hour', () => {
+    const cs = coins(12);
+    const deep = new Map(cs.map((a) => [a, series(90, HOURLY_DEPTH, END + 2 * H)]));
+    let deepened = false;
+    const live = (a: string) => (deepened ? deep.get(a)! : deep.get(a)!.slice(-300)); // 300 at boot, deepened later
+    const t = END + 3 * H + 5_000;
+    expect(marketBreadth(t, cs, live, () => []).above50).toBeNull();
+    deepened = true;
+    expect(marketBreadth(t + 60_000, cs, live, () => []).above50).toBeNull(); // still cached a minute later
+    const b = marketBreadth(t + 5 * 60_000, cs, live, () => []);
+    expect(b.above50).toBe(0);
+    expect(b.open).toBe(false);
   });
 });
 
