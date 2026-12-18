@@ -344,14 +344,19 @@ STRATEGIES.push(...HIGHER_TF);
  * BOTH years, on 9-12 of 16 coins. At AXON's spot fees they only broke even (fees eat about 0.1R), so they seed in
  * research: shadow-tracked at spot and futures costs, promoted only if forward evidence clears the usual bar.
  * Shorts were tested too and dropped: they made money only because everything fell, no better than random shorts.
+ *
+ * Take-profit at 6R since Dec 18 2026 (was 4R). scripts/exit-test.ts replayed both over two years on 40 coins with the
+ * 30% market filter: 6R made +0.32R a trade against +0.25R, better in both halves, for both strategies and on 24 of 40
+ * coins, about the same drawdown. Trailing stops all did worse than a fixed target. The gain leans on rally quarters.
  */
 const SWING_1H: StrategyDef[] = [
   {
     id: 'breakout_week', version: '1.0.0', name: 'Weekly breakout (long) (1h)', tf: '1h', seedStage: 'research',
     description: 'Buy the first hourly close above the highest high of the previous week (168 bars): a time-series trend entry with a wide ATR stop.',
     regimes: ['trending_up', 'trending_down', 'range'], direction: 'long',
-    defaults: { n: 168, atrMult: 3, rr: 4, maxBars: 48 },
-    grid: { n: [120, 168, 240], atrMult: [2, 3], rr: [3, 4], maxBars: [48, 168] },
+    // rr 6 since Dec 18 2026 (was 4): scripts/exit-test.ts, see the note above SWING_1H
+    defaults: { n: 168, atrMult: 3, rr: 6, maxBars: 48 },
+    grid: { n: [120, 168, 240], atrMult: [2, 3], rr: [3, 4, 6], maxBars: [48, 168] },
     minBars: 250,
     evaluate(b, p, ctx) {
       if (b.length < p.n + 20) return null;
@@ -376,8 +381,9 @@ const SWING_1H: StrategyDef[] = [
     id: 'momentum_24h', version: '1.0.0', name: '24h momentum (long) (1h)', tf: '1h', seedStage: 'research',
     description: 'Buy when the move over the last lb hours first exceeds z volatility units (ATR14 x sqrt(lb)): follow an unusually strong rise.',
     regimes: ['trending_up', 'trending_down', 'range'], direction: 'long',
-    defaults: { z: 1.5, lb: 24, atrMult: 3, rr: 4, maxBars: 48 },
-    grid: { z: [1.25, 1.5, 2], lb: [24, 48], atrMult: [2, 3], rr: [2, 4] },
+    // rr 6 since Dec 18 2026 (was 4): scripts/exit-test.ts, see the note above SWING_1H
+    defaults: { z: 1.5, lb: 24, atrMult: 3, rr: 6, maxBars: 48 },
+    grid: { z: [1.25, 1.5, 2], lb: [24, 48], atrMult: [2, 3], rr: [2, 4, 6] },
     minBars: 120,
     evaluate(b, p, ctx) {
       const i = b.length - 1;

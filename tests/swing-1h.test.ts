@@ -39,7 +39,7 @@ describe('hourly swing strategies', () => {
     const sig = strategyById.get('breakout_week')!.evaluate(bars.slice(1, 301), strategyById.get('breakout_week')!.defaults)!;
     expect(sig.direction).toBe('long');
     expect(sig.ref - sig.stop).toBeGreaterThanOrEqual(STOP_COST_MULT * ROUND_TRIP_COST * sig.ref * (1 - 1e-9));
-    expect(sig.target - sig.ref).toBeCloseTo(4 * (sig.ref - sig.stop), 9);
+    expect(sig.target - sig.ref).toBeCloseTo(6 * (sig.ref - sig.stop), 9); // take-profit at 6R since Dec 18 (exit-test.ts)
   });
 
   test('24h momentum fires once, when the 24-bar rise first passes 1.5 volatility units', () => {
