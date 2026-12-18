@@ -86,6 +86,9 @@ export function marketBreadth(t: number, coins: string[], liveBars: LiveBars, lo
   if (v.above50 == null && t - warnedAt >= H) { warnedAt = t; log('warn', 'market-gate', v.reason); }
   return v;
 }
+/** Measure afresh on the next call. Called once the hourly bars are deepened after boot, so an unknown result from
+ *  the first seconds after a restart does not keep the gate open for its 5 minutes. */
+export function forgetBreadth() { cache = null; }
 
 /** May a strategy open this trade? Only longs are gated. */
 export function gateEntry(direction: 'long' | 'short', b: Breadth): { ok: boolean; reason: string } {

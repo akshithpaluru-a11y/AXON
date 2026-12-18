@@ -3,7 +3,7 @@
 // the gate stays open. Signals it holds back are tagged, and they don't count toward retiring a strategy.
 import { beforeAll, describe, expect, test } from 'bun:test';
 import type { Candle } from '../shared/types';
-import { measureBreadth, marketBreadth, gateEntry, MARKET_GATE } from '../server/trading/market-gate';
+import { measureBreadth, marketBreadth, forgetBreadth, gateEntry, MARKET_GATE } from '../server/trading/market-gate';
 import { openDb, getDb, j } from '../server/core/db';
 import { classifyCandidate, demotionStatus, DEMOTION_RULES } from '../server/trading/shadow';
 import { HOURLY_DEPTH, barCap } from '../server/analytics/bars';
@@ -123,6 +123,20 @@ describe('measuring breadth', () => {
     const b = marketBreadth(t + 5 * 60_000, cs, live, () => []);
     expect(b.above50).toBe(0);
     expect(b.open).toBe(false);
+  });
+
+  test('is measured again as soon as the hourly bars are deepened', () => {
+    const cs = coins(12);
+    const deep = new Map(cs.map((a) => [a, series(90, HOURLY_DEPTH, END + 2 * H)]));
+    let deepened = false;
+    const live = (a: string) => (deepened ? deep.get(a)! : deep.get(a)!.slice(-300));
+    const t = END + 3 * H + 7_000;
+    forgetBreadth(); // the test above left this hour's result cached
+    expect(marketBreadth(t, cs, live, () => []).above50).toBeNull();
+    deepened = true;
+    expect(marketBreadth(t + 30_000, cs, live, () => []).above50).toBeNull(); // without the reset: still cached
+    forgetBreadth();
+    expect(marketBreadth(t + 30_000, cs, live, () => []).open).toBe(false);
   });
 });
 
