@@ -105,3 +105,7 @@ watchlist / intelligence / execution panels · `Alt+1…9` first nine pages.
 - [Acceptance matrix](docs/AXON_ACCEPTANCE_MATRIX.md): each requirement with status and evidence
 - [Runbook](docs/RUNBOOK.md): operating, recovering, resetting
 - [Engineering report](docs/ENGINEERING_REPORT.md): implemented, verified, blocked
+
+## License
+
+MIT. See [LICENSE](LICENSE).
