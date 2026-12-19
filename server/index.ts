@@ -25,6 +25,7 @@ import { startHeatmapRecorder } from './market/flow';
 import { startAlerts } from './market/alerts';
 import { paper } from './trading/paper';
 import { alpacaMirror } from './broker/mirror';
+import { equityTrend } from './broker/equity-trend';
 import { seedStrategies, listStrategies, runResearch, setStrategyStage } from './trading/research';
 import { agents } from './agents/runtime';
 import { A01, A02, A04 } from './agents/intel-agents';
@@ -68,6 +69,7 @@ const CHECKS: [string, string][] = [
   ['strategies', 'Strategy registry'],
   ['sandbox', 'Research sandbox (worker self-test)'],
   ['alpaca', 'Alpaca paper broker (optional mirror)'],
+  ['stocks', 'Stock ETF 200-day trend rule on Alpaca paper (optional)'],
   ['agents', 'Agent runtime'],
   ['llm', 'LLM synthesis (optional)'],
   ['onchain', 'On-chain provider'],
@@ -192,6 +194,14 @@ async function main() {
     await alpacaMirror.start();
     const st = alpacaMirror.status();
     if (st.state === 'ready') return ['ok', `${st.reason}; equity $${st.account?.equity.toFixed(2)}, crypto ${st.account?.cryptoStatus ?? 'unknown'}`];
+    if (st.state === 'off' || st.state === 'no_keys') return ['blocked', st.reason];
+    return ['fail', st.reason];
+  });
+
+  await boot.run('stocks', async () => {
+    await equityTrend.start();
+    const st = equityTrend.status();
+    if (st.state === 'ready') { void equityTrend.check(); return ['ok', st.reason]; }
     if (st.state === 'off' || st.state === 'no_keys') return ['blocked', st.reason];
     return ['fail', st.reason];
   });

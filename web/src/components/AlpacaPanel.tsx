@@ -1,7 +1,8 @@
 // Alpaca paper mirror: connection status, the paper account, and AXON's simulator vs Alpaca's paper fills for the
-// same decisions. Reads /api/broker/alpaca only; API keys never reach the browser.
+// same decisions; below it, the 200-day trend rule on SPY and QQQ (broker/equity-trend.ts). Reads /api/broker/alpaca
+// only; API keys never reach the browser.
 import { usePoll } from '../lib/store';
-import { px, usd, bps, tUtc, qty, cls } from '../lib/fmt';
+import { px, usd, bps, tUtc, qty, cls, pct } from '../lib/fmt';
 import { Card, Badge } from './Layout';
 
 const STATE_BADGE: Record<string, string> = { ready: 'ok', connecting: 'connecting', error: 'error', refused: 'fail', no_keys: 'blocked', off: 'disabled' };
@@ -12,7 +13,7 @@ export function AlpacaPanel() {
   const rows: any[] = d?.comparison ?? [];
   return (
     <Card title="Alpaca paper mirror" right={<span className="row" style={{ gap: 6 }}><span className="dim2">same decisions, second fill engine</span><Badge s={STATE_BADGE[st] ?? 'pending'}>{st === 'no_keys' ? 'no keys' : st}</Badge></span>}
-      bodyStyle={{ padding: 0, maxHeight: 260, overflow: 'auto' }}>
+      bodyStyle={{ padding: 0, maxHeight: 380, overflow: 'auto' }}>
       {(st === 'no_keys' || st === 'off') && (
         <div className="note" style={{ padding: 8 }}>
           {d?.reason}. To connect: create <b>paper</b> API keys in the Alpaca dashboard (Paper Trading → API Keys), copy <code>.env.example</code> to <code>.env</code>, paste them there, and restart AXON.
@@ -52,6 +53,47 @@ export function AlpacaPanel() {
         </table>
       )}
       {d?.account && <div className="note" style={{ padding: '4px 8px' }}>Gross P&amp;L is price-only, before fees, for both. Alpaca's paper fills are also simulated (by Alpaca), so this compares two paper fill models, not real executions. The mirror only touches coins it opened.</div>}
+      <TrendTable t={d?.trend} />
     </Card>
+  );
+}
+
+/** The 200-day trend rule on SPY and QQQ: what the last close says, what is held, and how it compares with just holding. */
+function TrendTable({ t }: { t: any }) {
+  if (!t || t.state === 'off' || t.state === 'no_keys') return null;
+  const ret = (r: any) => (r.realized + (r.unrealized ?? 0)) / t.notionalUsd;
+  return (
+    <>
+      <div className="dim2" style={{ padding: '6px 8px 4px', borderTop: '1px solid var(--line)' }}>
+        <span className="amb">Stocks · 200-day trend</span> · {t.rule} · about {usd(t.notionalUsd, 0)} per ETF · decided on the daily close, filled at the next open
+        {t.lastCheck && <> · checked {tUtc(t.lastCheck)}</>}
+        {t.state !== 'ready' && <span className="dn"> · {t.state}: {t.reason}</span>}
+        {t.lastError && <span className="dn" title={t.lastError.msg}> · last error {tUtc(t.lastError.ts)}: {t.lastError.msg.slice(0, 90)}</span>}
+      </div>
+      <table className="t">
+        <thead><tr><th>ETF</th><th>Close of</th><th className="r">Close</th><th className="r">200-day avg</th><th className="r">Gap</th><th>Rule says</th><th>Holding</th><th className="r">Open P&amp;L</th><th className="r">Closed P&amp;L</th><th className="r">Rule return</th><th className="r">Just holding</th></tr></thead>
+        <tbody>
+          {(t.symbols ?? []).map((r: any) => {
+            const g = r.signal;
+            return (
+              <tr key={r.symbol}>
+                <td className="amb">{r.symbol}</td>
+                <td>{g?.date ?? '—'}</td>
+                <td className="r">{g ? px(g.raw) : '—'}</td>
+                <td className="r">{g ? px((g.sma * g.raw) / g.close) : '—'}</td>
+                <td className={`r ${cls(g?.gap)}`}>{pct(g?.gap, 1)}</td>
+                <td>{r.want ?? '—'}{r.pending && <span className="dim"> · {r.pending.side} {r.pending.qty} at the next open</span>}</td>
+                <td>{r.held ? `${r.held.qty} @ ${px(r.held.avg)}` : <span className="dim">none</span>}</td>
+                <td className={`r ${cls(r.unrealized)}`}>{usd(r.unrealized)}</td>
+                <td className={`r ${cls(r.realized)}`}>{usd(r.realized)}</td>
+                <td className={`r ${cls(ret(r))}`}>{pct(ret(r), 1)}</td>
+                <td className={`r ${cls(r.holdOnly?.ret)}`} title={r.holdOnly ? `since the close of ${r.holdOnly.since}` : undefined}>{pct(r.holdOnly?.ret, 1)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="note" style={{ padding: '4px 8px' }}>Paper only. In the 2000–2026 replay (scripts/stock-test.ts) this rule never beat just holding: on SPY it made 6.2%/yr against 8.0%, with a worst drop of −24% against −55%. Both returns here are price-only, before dividends.</div>
+    </>
   );
 }

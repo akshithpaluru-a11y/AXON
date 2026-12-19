@@ -36,7 +36,7 @@ export interface AlpacaOrder {
 export interface AlpacaPosition { symbol: string; qty: string; qty_available?: string; avg_entry_price: string; asset_class?: string }
 export interface AlpacaQuote { bp: number; bs: number; ap: number; as: number; t: string }
 export interface NewOrder {
-  symbol: string; qty: string; side: 'buy' | 'sell'; type: 'market' | 'limit'; time_in_force: 'gtc' | 'ioc';
+  symbol: string; qty: string; side: 'buy' | 'sell'; type: 'market' | 'limit'; time_in_force: 'gtc' | 'ioc' | 'day';
   limit_price?: string; client_order_id: string;
 }
 

@@ -19,6 +19,7 @@ import { krakenStats } from '../adapters/kraken';
 import { barStats } from '../analytics/bars';
 import { boot } from '../boot';
 import { alpacaMirror, mirrorComparison, recentBrokerOrders } from '../broker/mirror';
+import { equityTrend } from '../broker/equity-trend';
 
 const ACTOR = 'operator';
 
@@ -90,7 +91,9 @@ post('/risk/flatten', async () => paper.flattenAll(ACTOR));
 const mirrorOn = () => alpacaMirror.state !== 'off' && alpacaMirror.state !== 'no_keys';
 get('/broker/alpaca', (_r, _p, url) => ({ asOf: now(), ...alpacaMirror.status(),
   comparison: mirrorOn() ? mirrorComparison(qn(url, 'limit', 30, 1, 200)) : [],
-  orders: mirrorOn() ? recentBrokerOrders(50) : [] }));
+  orders: mirrorOn() ? recentBrokerOrders(50) : [], trend: equityTrend.status() }));
+// the 200-day trend rule on SPY and QQQ (broker/equity-trend.ts), paper only
+get('/broker/trend', () => ({ asOf: now(), ...equityTrend.status() }));
 
 // ---------- paper ----------
 get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash,
