@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { openDb, getDb } from '../server/core/db';
 import { AlpacaClient } from '../server/broker/alpaca';
-import { EquityTrend, TREND, closedBars, nyClock, trendSignal, type Daily } from '../server/broker/equity-trend';
+import { EquityTrend, TREND, brokerSymbol, closedBars, nyClock, trendSignal, type Daily, type Sleeve } from '../server/broker/equity-trend';
 
 const FRI_1630_NY = Date.parse('2026-12-18T21:30:00Z'); // 16:30 in New York (EST)
 /** n weekdays ending on 2026-12-18, oldest first */
@@ -76,7 +76,9 @@ describe('the 200-day trend rule', () => {
 
 describe('paper trading it on Alpaca', () => {
   beforeEach(() => { openDb(':memory:'); });
-  const make = (fetcher: any, clock = () => FRI_1630_NY) => new EquityTrend(new AlpacaClient('k', 's', fetcher), fetcher, clock);
+  const SLOTS: Sleeve[] = [{ symbol: 'SPY', usd: 10_000 }, { symbol: 'QQQ', usd: 10_000 }];
+  const make = (fetcher: any, clock = () => FRI_1630_NY, sleeves = SLOTS, refetchMs = 0) =>
+    new EquityTrend(new AlpacaClient('k', 's', fetcher), fetcher, clock, { sleeves, gapMs: 0, refetchMs });
 
   test('buys the ETF above its average for the next open, sells it when it closes below, and records the result', async () => {
     const { w, fetcher, fillAll } = fakeWorld();
@@ -85,7 +87,7 @@ describe('paper trading it on Alpaca', () => {
     expect(t.state).toBe('ready');
     await t.check();
     expect(w.sent).toHaveLength(1); // SPY is above its average, QQQ below and not held
-    expect(w.sent[0]).toMatchObject({ symbol: 'SPY', side: 'buy', type: 'market', time_in_force: 'day', qty: String(Math.floor(TREND.notionalUsd / 680)) });
+    expect(w.sent[0]).toMatchObject({ symbol: 'SPY', side: 'buy', type: 'market', time_in_force: 'day', qty: String(Math.floor(10_000 / 680)) });
     expect(w.sent[0].client_order_id).toMatch(/^trend-SPY-buy-20261218-1$/);
     await t.check();
     expect(w.sent).toHaveLength(1); // still queued: nothing new
@@ -150,6 +152,48 @@ describe('paper trading it on Alpaca', () => {
     await again.check();
     expect(w.sent).toHaveLength(1);
     expect(again.status().symbols[0].pending).toMatchObject({ side: 'buy' });
+  });
+
+  test('trades share classes under Alpaca\'s symbol (BRK-B on Yahoo is BRK.B on Alpaca)', async () => {
+    const { w, fetcher, fillAll } = fakeWorld();
+    w.closes['BRK-B'] = ramp(250, 400, 500);
+    const t = make(fetcher, () => FRI_1630_NY, [{ symbol: 'BRK-B', usd: 2_000 }]);
+    await t.start({ autoPoll: false });
+    await t.check();
+    expect(brokerSymbol('BRK-B')).toBe('BRK.B');
+    expect(w.sent[0]).toMatchObject({ symbol: 'BRK.B', side: 'buy', qty: '4' });
+    fillAll(500); await t.check();
+    w.closes['BRK-B'] = [...ramp(249, 400, 520), 420];
+    await t.check();
+    expect(w.sent[1]).toMatchObject({ symbol: 'BRK.B', side: 'sell', qty: '4' }); // found the BRK.B position
+  });
+
+  test('skips a stock whose single share costs more than its slot', async () => {
+    const { w, fetcher } = fakeWorld();
+    w.closes.COST = ramp(250, 1500, 2400);
+    const t = make(fetcher, () => FRI_1630_NY, [{ symbol: 'COST', usd: 2_000 }]);
+    await t.start({ autoPoll: false });
+    await t.check();
+    expect(w.sent).toHaveLength(0);
+    expect(t.status().symbols[0]).toMatchObject({ want: 'hold', tooPricey: true, held: null });
+  });
+
+  test('fetches daily bars again only when they are old or a close has come in', async () => {
+    const { w, fetcher } = fakeWorld();
+    let clock = Date.parse('2026-12-18T19:00:00Z'); // 14:00 in New York, market open
+    const t = make(fetcher, () => clock, SLOTS, TREND.refetchMs);
+    await t.start({ autoPoll: false });
+    await t.check(); expect(w.yahooCalls).toBe(2);
+    clock += 30 * 60_000; await t.check(); expect(w.yahooCalls).toBe(2); // 14:30: cached
+    clock = FRI_1630_NY; await t.check(); expect(w.yahooCalls).toBe(4); // the close came in
+    clock += 60 * 60_000; await t.check(); expect(w.yahooCalls).toBe(4);
+    clock += TREND.refetchMs; await t.check(); expect(w.yahooCalls).toBe(6); // old
+  });
+
+  test('the default slots: SPY and QQQ at $10k, 30 big stocks at $2k', () => {
+    expect(TREND.sleeves.filter((x) => x.usd === 10_000).map((x) => x.symbol)).toEqual(['SPY', 'QQQ']);
+    expect(TREND.sleeves.filter((x) => x.usd === 2_000)).toHaveLength(30);
+    expect(new Set(TREND.sleeves.map((x) => x.symbol)).size).toBe(32);
   });
 
   test('is off with AXON_ALPACA=off (the public demo) and makes no requests', async () => {

@@ -1,13 +1,16 @@
-// The 200-day trend rule on SPY and QQQ, paper-traded on Alpaca. scripts/stock-test.ts replayed four swing rules on
-// US stocks and ETFs since 2000 and none beat simply holding SPY or QQQ. This one came closest to being useful: on SPY it
-// cut the worst drop from -55% to -24% for about 1.8%/yr less return, trading 3 to 4 times a year. It runs here so its
-// signals and fills can be watched forward before anyone trusts it.
+// The 200-day trend rule on SPY, QQQ and the biggest US stocks, paper-traded on Alpaca. scripts/stock-test.ts replayed
+// four swing rules on US stocks and ETFs since 2000 and none beat simply holding SPY or QQQ. This one came closest to
+// being useful: on SPY it cut the worst drop from -55% to -24% for about 1.8%/yr less return, trading 3 to 4 times a year;
+// on the 30 biggest stocks of 2009 it made 11.6%/yr from 2010 against 13.0% for holding them all, with a -23% worst drop
+// against -31%. It runs here so its signals and fills can be watched forward before anyone trusts it.
 //
-// Rule: hold an ETF while its daily close is above its 200-day average; sell when a close comes in below it.
+// Rule: hold a stock or ETF while its daily close is above its 200-day average; sell when a close comes in below it.
+// Each one has its own slot (TREND.sleeves): about $10,000 for SPY and QQQ, $2,000 for each stock.
 //  - Closes are Yahoo's daily bars adjusted for dividends, as in the test. A day counts once it has closed (16:00 New
 //    York time) plus AFTER_CLOSE_MIN, so the decision uses the official close.
 //  - Orders are whole-share market orders (time in force "day"). Sent after the close, Alpaca queues them for the next
-//    open, which is the fill the test assumed. Each slot buys about NOTIONAL_USD of the ETF.
+//    open, which is the fill the test assumed. A stock priced above its slot is skipped.
+//  - Daily bars are fetched again every TREND.refetchMs and once after each close, not on every check.
 // Safety, same as the crypto mirror (alpaca.ts):
 //  - paper endpoint only, paper accounts only, keys only from .env; off with AXON_ALPACA=off (and so in the demo)
 //  - client order ids start "trend-", so the crypto mirror's startup clean-up (it cancels "axon-" orders) never touches
@@ -17,15 +20,26 @@ import { audit, getSetting, setSetting } from '../core/db';
 import { log, now } from '../core/util';
 import { AlpacaClient, AlpacaError, alpacaConfigFromEnv, type AlpacaOrder, type FetchLike } from './alpaca';
 
+export type Sleeve = { symbol: string; usd: number };
+export const INDEX_ETFS = ['SPY', 'QQQ'];
+/** Roughly the 30 largest US companies by market value in mid-2026 (from memory; Alphabet as its class A shares). The
+ *  backtest used the same idea in 2009: the biggest companies at the start, kept fixed. */
+export const BIG_STOCKS = ['NVDA', 'MSFT', 'AAPL', 'GOOGL', 'AMZN', 'META', 'AVGO', 'TSLA', 'BRK-B', 'JPM', 'WMT', 'LLY', 'ORCL', 'V', 'MA',
+  'NFLX', 'XOM', 'COST', 'JNJ', 'PLTR', 'HD', 'ABBV', 'BAC', 'PG', 'AMD', 'UNH', 'KO', 'GE', 'CVX', 'CSCO'];
 export const TREND = {
-  symbols: ['SPY', 'QQQ'],
+  sleeves: [...INDEX_ETFS.map((symbol) => ({ symbol, usd: 10_000 })), ...BIG_STOCKS.map((symbol) => ({ symbol, usd: 2_000 }))] as Sleeve[],
   days: 200,
-  notionalUsd: 10_000,
   checkMs: 10 * 60_000,
   afterCloseMin: 20,
-  /** after a refused or failed order, wait this long before sending another for that ETF */
+  /** daily bars are fetched again after this long, and once after each close */
+  refetchMs: 6 * 3_600_000,
+  /** pause between Yahoo requests */
+  gapMs: 300,
+  /** after a refused or failed order, wait this long before sending another for that stock */
   errorRestMs: 6 * 3_600_000,
 };
+/** Yahoo writes share classes with a dash (BRK-B), Alpaca with a dot (BRK.B). */
+export const brokerSymbol = (s: string) => s.replace('-', '.');
 const KEY = 'equity_trend';
 const DONE = new Set(['filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day', 'stopped', 'suspended']);
 
@@ -91,8 +105,17 @@ export class EquityTrend {
   signals: Record<string, Signal | null> = {};
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy: Promise<void> | null = null;
+  private daily = new Map<string, { at: number; bars: Daily[] }>();
+  private sleeves: Sleeve[];
+  private gapMs: number;
+  private refetchMs: number;
 
-  constructor(private client: AlpacaClient | null, private fetcher: FetchLike = fetch, private clock: () => number = now) {}
+  constructor(private client: AlpacaClient | null, private fetcher: FetchLike = fetch, private clock: () => number = now,
+    opts: { sleeves?: Sleeve[]; gapMs?: number; refetchMs?: number } = {}) {
+    this.sleeves = opts.sleeves ?? TREND.sleeves;
+    this.gapMs = opts.gapMs ?? TREND.gapMs;
+    this.refetchMs = opts.refetchMs ?? TREND.refetchMs;
+  }
 
   static fromEnv(env: Record<string, string | undefined> = process.env, fetcher?: FetchLike, clock?: () => number) {
     const cfg = alpacaConfigFromEnv(env);
@@ -108,7 +131,8 @@ export class EquityTrend {
     try {
       await this.client.verify();
       this.state = 'ready';
-      this.reason = `200-day trend on ${TREND.symbols.join(' and ')}, about $${TREND.notionalUsd.toLocaleString('en-US')} each, Alpaca paper`;
+      const etfs = this.sleeves.filter((x) => INDEX_ETFS.includes(x.symbol)), stocks = this.sleeves.length - etfs.length;
+      this.reason = `200-day trend on ${[etfs.map((x) => x.symbol).join(' and '), stocks ? `${stocks} big stocks` : ''].filter(Boolean).join(' plus ')}, Alpaca paper`;
       if (opts.autoPoll !== false) this.timer = setInterval(() => void this.check(), TREND.checkMs);
     } catch (e) {
       this.state = 'error'; this.reason = (e as Error).message; this.note(e);
@@ -129,11 +153,11 @@ export class EquityTrend {
     let positions: Map<string, number> | null = null;
     const heldAtBroker = async (sym: string) => {
       positions ??= new Map((await this.client!.positions()).map((p) => [p.symbol, Number(p.qty)]));
-      return positions.get(sym) ?? 0;
+      return positions.get(brokerSymbol(sym)) ?? 0;
     };
-    for (const sym of TREND.symbols) {
+    for (const { symbol: sym, usd } of this.sleeves) {
       try {
-        const sig = trendSignal(closedBars(await yahooDaily(sym, this.fetcher), t));
+        const sig = trendSignal(closedBars(await this.bars(sym, t), t));
         this.signals[sym] = sig;
         if (sig && !s.base[sym]) s.base[sym] = { date: sig.date, raw: sig.raw };
         if (s.open[sym]) await this.settle(s, sym);
@@ -141,7 +165,7 @@ export class EquityTrend {
         if ((s.restUntil[sym] ?? 0) > t) continue;
         const held = s.held[sym]?.qty ?? 0;
         if (sig.above && held === 0) {
-          const qty = Math.floor(TREND.notionalUsd / sig.raw);
+          const qty = Math.floor(usd / sig.raw);
           if (qty >= 1) await this.send(s, sym, 'buy', qty, sig);
         } else if (!sig.above && held > 0) {
           const qty = Math.min(held, await heldAtBroker(sym));
@@ -158,6 +182,20 @@ export class EquityTrend {
     setSetting(KEY, s);
   }
 
+  /** Daily bars, fetched again once they are refetchMs old or a close has come in since. */
+  private async bars(sym: string, t: number) {
+    const c = this.daily.get(sym);
+    if (c) {
+      const ny = nyClock(t), was = nyClock(c.at), cut = 16 * 60 + TREND.afterCloseMin;
+      const closedSince = ny.minutes >= cut && !(was.date === ny.date && was.minutes >= cut);
+      if (t - c.at < this.refetchMs && !closedSince) return c.bars;
+    }
+    if (this.gapMs) await Bun.sleep(this.gapMs);
+    const bars = await yahooDaily(sym, this.fetcher);
+    this.daily.set(sym, { at: t, bars });
+    return bars;
+  }
+
   private async send(s: Saved, sym: string, side: 'buy' | 'sell', qty: number, sig: Signal) {
     const k = `${sym}|${sig.date}|${side}`, n = (s.attempts[k] ?? 0) + 1;
     for (const x of Object.keys(s.attempts)) if (x.startsWith(`${sym}|`) && x !== k) delete s.attempts[x]; // only this ETF's latest decision counts
@@ -166,7 +204,7 @@ export class EquityTrend {
     s.open[sym] = { clientId, id: null, side, qty, ts: this.clock(), signalDate: sig.date };
     setSetting(KEY, s); // remembered before sending, so a crash mid-request is looked up by client id, not sent twice
     try {
-      const o = await this.client!.submitOrder({ symbol: sym, qty: String(qty), side, type: 'market', time_in_force: 'day', client_order_id: clientId });
+      const o = await this.client!.submitOrder({ symbol: brokerSymbol(sym), qty: String(qty), side, type: 'market', time_in_force: 'day', client_order_id: clientId });
       s.open[sym].id = o.id;
       audit('equity-trend', 'trend_order', { symbol: sym, side, qty, clientId, close: sig.close, sma: sig.sma, signalDate: sig.date });
       log('info', 'equity-trend', `${sym} closed ${sig.above ? 'above' : 'below'} its 200-day average on ${sig.date} (${(sig.gap * 100).toFixed(1)}%): ${side} ${qty} at the next open`);
@@ -222,19 +260,32 @@ export class EquityTrend {
   status() {
     const s = { ...fresh(), ...getSetting<Partial<Saved>>(KEY, {}) } as Saved;
     const realized = s.trades.reduce((a, x) => a + (x.pnl ?? 0), 0);
+    const rows = this.sleeves.map(({ symbol: sym, usd }) => {
+      const sig = this.signals[sym] ?? null, h = s.held[sym] ?? null, b = s.base[sym] ?? null;
+      return {
+        symbol: sym, kind: INDEX_ETFS.includes(sym) ? 'etf' : 'stock', usd, signal: sig,
+        want: sig?.above === true ? 'hold' : sig?.above === false ? 'out' : null,
+        /** the rule says hold but one share costs more than the slot */
+        tooPricey: !!sig && sig.raw > usd,
+        held: h, value: h && sig ? h.qty * sig.raw : null, unrealized: h && sig ? (sig.raw - h.avg) * h.qty : null,
+        pending: s.open[sym] ? { side: s.open[sym].side, qty: s.open[sym].qty, since: s.open[sym].ts } : null,
+        realized: s.trades.filter((x) => x.symbol === sym).reduce((a, x) => a + (x.pnl ?? 0), 0),
+        holdOnly: b && sig ? { since: b.date, ret: sig.raw / b.raw - 1 } : null,
+      };
+    });
+    const sum = (xs: (number | null)[]) => xs.reduce<number>((a, x) => a + (x ?? 0), 0);
+    const unrealized = sum(rows.map((r) => r.unrealized)), slots = sum(rows.map((r) => r.usd));
+    const holdRets = rows.flatMap((r) => (r.holdOnly ? [r.holdOnly.ret] : []));
     return {
       state: this.state, reason: this.reason, lastCheck: this.lastCheck || null, lastError: this.lastError, started: s.started,
-      rule: 'hold while the daily close is above the 200-day average, sell when it closes below', notionalUsd: TREND.notionalUsd, realized,
-      symbols: TREND.symbols.map((sym) => {
-        const sig = this.signals[sym] ?? null, h = s.held[sym] ?? null, b = s.base[sym] ?? null;
-        return {
-          symbol: sym, signal: sig, want: sig?.above === true ? 'hold' : sig?.above === false ? 'out' : null,
-          held: h, unrealized: h && sig ? (sig.raw - h.avg) * h.qty : null,
-          pending: s.open[sym] ? { side: s.open[sym].side, qty: s.open[sym].qty, since: s.open[sym].ts } : null,
-          realized: s.trades.filter((x) => x.symbol === sym).reduce((a, x) => a + (x.pnl ?? 0), 0),
-          holdOnly: b && sig ? { since: b.date, ret: sig.raw / b.raw - 1 } : null,
-        };
-      }),
+      rule: 'hold while the daily close is above the 200-day average, sell when it closes below', realized,
+      totals: {
+        slots: rows.length, slotUsd: slots, ruleSaysHold: rows.filter((r) => r.want === 'hold').length, holding: rows.filter((r) => r.held).length,
+        invested: sum(rows.map((r) => r.value)), realized, unrealized, ruleReturn: (realized + unrealized) / slots,
+        /** buying every slot's worth at the first close seen and holding, averaged over the slots */
+        holdOnly: holdRets.length ? holdRets.reduce((a, x) => a + x, 0) / holdRets.length : null,
+      },
+      symbols: rows,
       trades: s.trades.slice(-20).reverse(),
     };
   }
