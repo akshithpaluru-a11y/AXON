@@ -1,5 +1,5 @@
 // Agents, risk, paper trading, research and system API. All mutations are audited.
-import { get, post, body, q, qn, need, ApiError } from './http';
+import { get, post, body, q, qn, need, ApiError, isDemo } from './http';
 import { openManual } from '../trading/manual';
 import { agents } from '../agents/runtime';
 import { paper, PAPER_CONFIG } from '../trading/paper';
@@ -24,7 +24,7 @@ const ACTOR = 'operator';
 
 get('/boot', () => boot.snapshot());
 get('/system', () => ({
-  asOf: now(), mode: paper.mode, uptimeMs: now() - boot.startedAt,
+  asOf: now(), mode: paper.mode, uptimeMs: now() - boot.startedAt, demo: isDemo(),
   live: { available: false, reason: "Live trading is not implemented in this build. No code path places real orders. The only credentials accepted are optional Alpaca PAPER keys, used solely against Alpaca's paper endpoint." },
   alpaca: { state: alpacaMirror.state, reason: alpacaMirror.reason },
   llm: llmStatus(), llmUsage, http: httpStats, krakenBook: krakenStats, bars: barStats, research: researchStats,

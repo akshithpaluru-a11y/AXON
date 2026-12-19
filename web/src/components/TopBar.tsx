@@ -53,7 +53,7 @@ export function TopBar() {
   const ret = eq ? eq.equity / start - 1 : null;
   return (
     <div className="topbar">
-      <div className="logo"><AxonMark />AXON<span className="ver">PAPER</span></div>
+      <div className="logo"><AxonMark />AXON<span className="ver">PAPER</span>{sys?.demo && <span className="ver" style={{ color: 'var(--cyan)', borderColor: 'var(--cyan)', marginLeft: 4 }} title="Public read-only demo: live data and its own paper account. Buttons and settings are switched off here; run AXON on your own computer to use them.">DEMO · READ-ONLY</span>}</div>
       <Tape />
       <div className="tb-right">
         {killed && <div className="tb-item" style={{ background: 'var(--crit)', color: '#000', fontWeight: 800 }}>KILL SWITCH</div>}

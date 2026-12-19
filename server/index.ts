@@ -5,7 +5,7 @@ import { log, now } from './core/util';
 import { startLogCap } from './core/logcap';
 import { INSTRUMENTS, ASSET_IDS, primaryId } from './core/registry';
 import { boot, waitFor } from './boot';
-import { dispatch, isLocalOrigin } from './api/http';
+import { dispatch, isLocalOrigin, isDemo } from './api/http';
 import { createGate, MIN_PASSWORD_LEN } from './api/gate';
 import { wsHandlers, startWs } from './api/ws';
 import './api/routes-market';
@@ -25,7 +25,7 @@ import { startHeatmapRecorder } from './market/flow';
 import { startAlerts } from './market/alerts';
 import { paper } from './trading/paper';
 import { alpacaMirror } from './broker/mirror';
-import { seedStrategies, listStrategies, runResearch } from './trading/research';
+import { seedStrategies, listStrategies, runResearch, setStrategyStage } from './trading/research';
 import { agents } from './agents/runtime';
 import { A01, A02, A04 } from './agents/intel-agents';
 import { startTradingAgents } from './agents/trading-agents';
@@ -37,11 +37,18 @@ import { join, normalize } from 'node:path';
 const PORT = Number(process.env.AXON_PORT ?? 7340);
 const HOST = process.env.AXON_HOST ?? '127.0.0.1';
 const gate = createGate();
-// Fail closed: a server reachable beyond this machine must have a strong dashboard password.
-if (!/^(127\.0\.0\.1|localhost|::1)$/.test(HOST) && !(gate.on && (process.env.AXON_PASSWORD ?? '').length >= MIN_PASSWORD_LEN)) {
+// Fail closed: a server reachable beyond this machine must have a strong dashboard password, unless it is the public
+// read-only demo (AXON_DEMO=1), where the API refuses every change and no broker keys are loaded.
+const DEMO = isDemo();
+if (DEMO && process.env.AXON_ALPACA?.toLowerCase() !== 'off') {
+  console.error('AXON_DEMO=1 needs AXON_ALPACA=off: a public demo must never mirror to a broker account. Refusing to start.');
+  process.exit(1);
+}
+if (!/^(127\.0\.0\.1|localhost|::1)$/.test(HOST) && !DEMO && !(gate.on && (process.env.AXON_PASSWORD ?? '').length >= MIN_PASSWORD_LEN)) {
   console.error(`AXON_HOST=${HOST} exposes AXON beyond this machine; set AXON_PASSWORD (${MIN_PASSWORD_LEN}+ characters) first. Refusing to start.`);
   process.exit(1);
 }
+const DEMO_STRATEGIES = ['breakout_week', 'momentum_24h'];
 const SERVE_WEB = process.env.AXON_SERVE_WEB === '1';
 const DIST = join(import.meta.dir, '..', 'web', 'dist');
 
@@ -165,6 +172,9 @@ async function main() {
 
   await boot.run('strategies', async () => {
     seedStrategies();
+    if (DEMO) { // a fresh database seeds these as research; the demo runs them like the live bot does
+      for (const x of listStrategies()) if (DEMO_STRATEGIES.includes(x.id) && x.stage === 'research') setStrategyStage(x.id, 'paper', 'demo (same strategies as the live bot)');
+    }
     const s = listStrategies();
     return ['ok', `${s.length} strategies; paper-approved: ${s.filter((x) => x.approved_modes.includes('paper')).map((x) => `${x.id}@${x.version}`).join(', ')}`];
   });

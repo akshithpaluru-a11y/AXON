@@ -1,6 +1,6 @@
 // Local API hardening: mutating requests need the client header and a local origin; non-finite numbers never leak.
 import { describe, expect, test } from 'bun:test';
-import { dispatch, isLocalOrigin, get } from '../server/api/http';
+import { dispatch, isLocalOrigin, get, isDemo } from '../server/api/http';
 
 get('/test/nan', () => ({ a: NaN, b: Infinity, c: 1 }));
 const call = (method: string, path: string, headers: Record<string, string> = {}) =>
@@ -18,6 +18,17 @@ describe('api security', () => {
     expect(isLocalOrigin('http://127.0.0.1:5173')).toBe(true);
     expect(isLocalOrigin('http://localhost.evil.com')).toBe(false);
     expect(isLocalOrigin('http://127.0.0.1.nip.io')).toBe(false);
+  });
+  test('the public demo refuses every change but still answers reads', async () => {
+    process.env.AXON_DEMO = '1';
+    try {
+      const r = await call('POST', '/risk/kill', { 'x-axon-client': '1', origin: 'http://localhost:5173' });
+      expect(r.status).toBe(403);
+      expect((await r.json()).demo).toBe(true);
+      for (const m of ['PUT', 'DELETE']) expect((await call(m, '/workspaces/x', { 'x-axon-client': '1' })).status).toBe(403);
+      expect((await call('GET', '/test/nan')).status).toBe(200);
+    } finally { delete process.env.AXON_DEMO; }
+    expect(isDemo()).toBe(false);
   });
   test('NaN and Infinity serialize as null, never as invalid JSON', async () => {
     const r = await call('GET', '/test/nan');
