@@ -8,7 +8,8 @@ import { AxonMark, NAV_GROUPS } from './Brand';
 
 const DESK_NAME: Record<string, string> = { MKTS: 'Markets', SGNL: 'Signals', TRADE: 'Trading', INTEL: 'Intelligence' };
 
-const NAME = () => localStorage.getItem('axon.name') || 'Akshith';
+const OWNER = 'Akshith';
+const SAVED_NAME = () => localStorage.getItem('axon.name') || '';
 const MIN_MS = 5600; // the sequence always plays this long before it may hand over
 
 function greeting(d = new Date()) {
@@ -128,8 +129,14 @@ export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () =>
   const [t, setT] = useState(0);
   const [leaving, setLeaving] = useState(false);
   const t0 = useRef(performance.now());
-  const name = useMemo(NAME, []);
+  // The public read-only demo greets visitors generically instead of by the owner's name.
+  const [name, setName] = useState(SAVED_NAME);
+  const [demo, setDemo] = useState(false);
   const now = useMemo(() => new Date(), []);
+  useEffect(() => {
+    const own = () => setName((n) => n || OWNER);
+    api<any>('/system').then((s) => { if (s?.demo) { setDemo(true); setName('to AXON'); } else own(); }).catch(own);
+  }, []);
 
   useEffect(() => { let raf = 0; const f = () => { setT(performance.now() - t0.current); raf = requestAnimationFrame(f); }; raf = requestAnimationFrame(f); return () => cancelAnimationFrame(raf); }, []);
   useEffect(() => { api<any>('/bot/summary').then(setBot).catch(() => {}); api<any>('/broker/alpaca').then(setAlp).catch(() => {}); }, [boot?.ready]);
@@ -191,7 +198,7 @@ export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () =>
             <span className={`w ${at(1800)}`}>Welcome</span>{' '}
             <span className={`w name ${at(2050)}`}>{name}</span>
           </div>
-          <div className={`intro-sub ${at(2500)}`}>{away ? awayLine(away) : 'Your desk is live. Markets, strategies and the paper book are loading below.'}</div>
+          <div className={`intro-sub ${at(2500)}`}>{demo ? 'Read-only demo: prices and the paper bot are live, buttons are off.' : away ? awayLine(away) : 'Your desk is live. Markets, strategies and the paper book are loading below.'}</div>
         </div>
       </div>
 
