@@ -12,93 +12,17 @@
 //   gap_fade        after a gap down of 0.5% or more, buy the open and sell the close
 // Costs: no commission, 1 bp of slippage a side (SPY and QQQ quote a one-cent spread on a ~$500-700 price, so a
 // market order gives up well under 1 bp; 1 bp covers that plus the sell-side SEC fee). 0 and 2.5 bp are shown too.
-// Short trades ignore borrow cost. Options are not modelled (no history of option prices here).
+// Short trades ignore borrow cost. Options on these rules: scripts/options-test.ts.
 //   bun scripts/daytrade-test.ts            (--refresh: download again even if the cache is fresh)
-import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadBars, calendar, toDays, type Bar, type Day } from './lib/intraday';
 
-const DIR = join(import.meta.dir, '..', 'data', 'stocks', 'intraday');
 const OUT = join(import.meta.dir, '..', 'data', 'daytrade-test.json');
 const REFRESH = process.argv.includes('--refresh');
 const SYMBOLS = ['SPY', 'QQQ'];
 const START = '2016-01-01';
 const SPLIT = '2021-01-01'; // the two halves reported separately
 const COST = 0.0001, COSTS = [0, 0.0001, 0.00025];
-
-// ---- data ------------------------------------------------------------------------------------------------------------
-type Raw = [number, number, number, number, number, number, number]; // t (s), o, h, l, c, v, vw
-type Bar = { m: number; o: number; h: number; l: number; c: number; v: number; vw: number }; // m: New York minute of day
-type Day = { d: string; bars: Bar[] };
-
-async function download(sym: string): Promise<Raw[]> {
-  const key = process.env.APCA_API_KEY_ID, secret = process.env.APCA_API_SECRET_KEY;
-  if (!key || !secret) throw new Error('APCA_API_KEY_ID / APCA_API_SECRET_KEY are not set (run from the AXON folder so Bun loads .env)');
-  const H = { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret };
-  const end = new Date(Date.now() - 20 * 60_000).toISOString(); // the free plan refuses the latest 15 minutes of SIP
-  const out: Raw[] = [];
-  let page: string | undefined;
-  do {
-    const u = new URL('https://data.alpaca.markets/v2/stocks/bars');
-    for (const [k, v] of Object.entries({ symbols: sym, timeframe: '5Min', start: `${START}T00:00:00Z`, end, feed: 'sip', adjustment: 'all', limit: '10000' })) u.searchParams.set(k, v);
-    if (page) u.searchParams.set('page_token', page);
-    const r = await fetch(u, { headers: H });
-    if (!r.ok) throw new Error(`${sym}: HTTP ${r.status} ${await r.text()}`);
-    const j: any = await r.json();
-    for (const b of j.bars?.[sym] ?? []) out.push([Date.parse(b.t) / 1000, b.o, b.h, b.l, b.c, b.v, b.vw]);
-    page = j.next_page_token ?? undefined;
-    if (process.stdout.isTTY) process.stdout.write(`\r${sym}: ${out.length} bars`);
-    await Bun.sleep(350);
-  } while (page);
-  console.log(`${sym}: ${out.length} bars downloaded`);
-  return out;
-}
-async function load(sym: string): Promise<Raw[]> {
-  mkdirSync(DIR, { recursive: true });
-  const f = join(DIR, `${sym}-5m.json`);
-  if (!REFRESH && existsSync(f) && Date.now() - statSync(f).mtimeMs < 20 * 3_600_000) return JSON.parse(await Bun.file(f).text());
-  const b = await download(sym);
-  await Bun.write(f, JSON.stringify(b));
-  return b;
-}
-
-/** New York's UTC offset in minutes for a UTC date. Regular hours (13:30-21:00 UTC) never straddle a DST switch. */
-const offsets = new Map<string, number>();
-const nyFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' });
-function nyOffset(utcDate: string) {
-  let o = offsets.get(utcDate);
-  if (o == null) { o = (Number(nyFmt.format(new Date(`${utcDate}T15:00:00Z`))) - 15) * 60; offsets.set(utcDate, o); }
-  return o;
-}
-/** The exchange calendar (Alpaca): each trading day's closing minute, 960 normally and 780 on half days. */
-async function calendar(): Promise<Map<string, number>> {
-  mkdirSync(DIR, { recursive: true });
-  const f = join(DIR, 'calendar.json');
-  let rows: { date: string; close: string }[];
-  if (!REFRESH && existsSync(f) && Date.now() - statSync(f).mtimeMs < 20 * 3_600_000) rows = JSON.parse(await Bun.file(f).text());
-  else {
-    const H = { 'APCA-API-KEY-ID': process.env.APCA_API_KEY_ID ?? '', 'APCA-API-SECRET-KEY': process.env.APCA_API_SECRET_KEY ?? '' };
-    const r = await fetch(`https://paper-api.alpaca.markets/v2/calendar?start=${START}&end=${new Date().toISOString().slice(0, 10)}`, { headers: H });
-    if (!r.ok) throw new Error(`calendar: HTTP ${r.status}`);
-    rows = ((await r.json()) as any[]).map((x) => ({ date: x.date, close: x.close }));
-    await Bun.write(f, JSON.stringify(rows));
-  }
-  return new Map(rows.map((x) => { const [h, m] = x.close.split(':').map(Number); return [x.date, h * 60 + m]; }));
-}
-
-function toDays(raw: Raw[], cal: Map<string, number>): Day[] {
-  const days: Day[] = [];
-  for (const [t, o, h, l, c, v, vw] of raw) {
-    const utc = new Date(t * 1000), ud = utc.toISOString().slice(0, 10);
-    const m = utc.getUTCHours() * 60 + utc.getUTCMinutes() + nyOffset(ud);
-    const shut = cal.get(ud);
-    if (shut == null || m < 570 || m >= shut) continue; // regular session only (half days close at 13:00)
-    const last = days[days.length - 1];
-    const bar = { m, o, h, l, c, v, vw: vw || c };
-    if (last?.d === ud) last.bars.push(bar); else days.push({ d: ud, bars: [bar] });
-  }
-  // a day needs its opening bar and most of the session (half days close at 13:00 with 42 bars)
-  return days.filter((x) => x.bars[0].m === 570 && x.bars.length >= 40);
-}
 
 // ---- rules -----------------------------------------------------------------------------------------------------------
 type Fill = { side: 1 | -1; entry: number; exit: number };
@@ -186,10 +110,10 @@ function run(days: Day[], rule: Rule | 'hold', c: number) {
 const pct = (x: number, d = 1) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(d)}%`;
 const pad = (s: string | number, n: number) => String(s).padStart(n);
 
-const cal = await calendar();
+const cal = await calendar(REFRESH);
 const report: any = { generated: new Date().toISOString(), start: START, split: SPLIT, cost: COST, costs: COSTS, symbols: {} };
 for (const sym of SYMBOLS) {
-  const days = toDays(await load(sym), cal);
+  const days = toDays(await loadBars(sym, START, 'all', REFRESH), cal);
   const first = days.filter((x) => x.d < SPLIT), second = days.filter((x) => x.d >= SPLIT);
   // the second half starts with the last day of the first so its first day has a prior close
   const halves = { all: days, first, second: [first[first.length - 1], ...second] };

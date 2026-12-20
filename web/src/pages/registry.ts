@@ -18,6 +18,7 @@ export const PAGES: PageDef[] = [
   { code: 'TRADES', name: 'Bot Trades Visual', desc: 'Chart with every bot buy and sell marked, each round trip\'s result, and Mini Claude at the trading desk' },
   { code: 'STOCK', name: 'Stocks', desc: 'Paper stock trading: the 200-day trend rule on SPY, QQQ and 30 big US stocks, each chart against its average, and every trade' },
   { code: 'COPY', name: 'Copy', desc: 'The stock bot in one simple table: what it is buying, holding and selling, the price where each flips, and its own split' },
+  { code: 'SPX', name: 'SPX options', desc: 'Test of the day-trade rules as same-day S&P 500 options (SPY calls and puts) on real option prices. Test only, no orders' },
   { code: 'EXEC', name: 'Execution', desc: 'Paper orders, fills, state machine, slippage and latency' },
   { code: 'RISK', name: 'Risk', desc: 'Risk policy, gate decisions, kill switch, flatten' },
   { code: 'PORT', name: 'Portfolio', desc: 'Paper positions, equity curve, performance by strategy' },

@@ -109,6 +109,13 @@ get('/broker/trend/chart', (_r, _p, url) => {
   if (!equityTrend.symbols().includes(symbol)) throw new ApiError(404, `${symbol} is not one of the trend rule's symbols`);
   return { asOf: now(), symbol, points: equityTrend.chart(symbol) ?? [] };
 });
+// results of scripts/options-test.ts (the day-trade rules as same-day SPY options), for the OPTIONS page. Read-only:
+// nothing on this path can place an option order.
+get('/research/options-test', async () => {
+  const f = Bun.file(process.env.AXON_OPTIONS_TEST ?? 'data/options-test.json');
+  if (!(await f.exists())) return { asOf: now(), missing: true, how: 'bun scripts/options-test.ts' };
+  return { asOf: now(), missing: false, ...(await f.json()) };
+});
 
 // ---------- paper ----------
 get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash,
