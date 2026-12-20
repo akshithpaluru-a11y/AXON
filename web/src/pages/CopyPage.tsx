@@ -37,10 +37,11 @@ export function CopyPage() {
 
   if (err && !t) return <div className="empty">Could not reach the stock runner: {err}</div>;
   if (!t) return <div className="empty">loading…</div>;
-  if (t.state === 'off' || t.state === 'no_keys') return (
+  if (t.state === 'off' || t.state === 'no_keys' || t.state === 'watching') return (
     <div className="blocked-page"><div className="blocked-box">
       <h2>COPY · the stock bot is off here</h2>
       <div className="dim">{t.reason}</div>
+      {t.state === 'watching' && <div style={{ marginTop: 10 }}>This copy has no broker keys, so there is no bot to follow. The STOCKS page still shows what the rule says for each name.</div>}
     </div></div>
   );
 

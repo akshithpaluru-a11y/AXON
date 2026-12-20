@@ -12,7 +12,9 @@
 //    open, which is the fill the test assumed. A stock priced above its slot is skipped.
 //  - Daily bars are fetched again every TREND.refetchMs and once after each close, not on every check.
 // Safety, same as the crypto mirror (alpaca.ts):
-//  - paper endpoint only, paper accounts only, keys only from .env; off with AXON_ALPACA=off (and so in the demo)
+//  - paper endpoint only, paper accounts only, keys only from .env; no orders with AXON_ALPACA=off (and so in the demo)
+// Without keys (AXON_ALPACA=off or none in .env) it still fetches the daily closes and works out the rule, but sends
+// nothing: state "watching", signals only. That is what the public demo shows. AXON_STOCK_SIGNALS=off turns that off too.
 //  - client order ids start "trend-", so the crypto mirror's startup clean-up (it cancels "axon-" orders) never touches
 //    them, and this never touches the mirror's orders or coins
 //  - it sells only shares it bought itself, never more than the account holds
@@ -95,7 +97,8 @@ export async function yahooDaily(symbol: string, fetcher: FetchLike = fetch): Pr
   return out;
 }
 
-export type TrendState = 'off' | 'no_keys' | 'refused' | 'connecting' | 'ready' | 'error';
+export type TrendState = 'off' | 'no_keys' | 'refused' | 'connecting' | 'ready' | 'watching' | 'error';
+type Opts = { sleeves?: Sleeve[]; gapMs?: number; refetchMs?: number; watch?: boolean };
 
 export class EquityTrend {
   state: TrendState = 'off';
@@ -109,25 +112,37 @@ export class EquityTrend {
   private sleeves: Sleeve[];
   private gapMs: number;
   private refetchMs: number;
+  /** with no broker client: work out the rule anyway and show it, sending nothing */
+  private watch: boolean;
 
-  constructor(private client: AlpacaClient | null, private fetcher: FetchLike = fetch, private clock: () => number = now,
-    opts: { sleeves?: Sleeve[]; gapMs?: number; refetchMs?: number } = {}) {
+  constructor(private client: AlpacaClient | null, private fetcher: FetchLike = fetch, private clock: () => number = now, opts: Opts = {}) {
     this.sleeves = opts.sleeves ?? TREND.sleeves;
     this.gapMs = opts.gapMs ?? TREND.gapMs;
     this.refetchMs = opts.refetchMs ?? TREND.refetchMs;
+    this.watch = !client && !!opts.watch;
   }
 
-  static fromEnv(env: Record<string, string | undefined> = process.env, fetcher?: FetchLike, clock?: () => number) {
+  static fromEnv(env: Record<string, string | undefined> = process.env, fetcher?: FetchLike, clock?: () => number, opts: Opts = {}) {
     const cfg = alpacaConfigFromEnv(env);
-    if (!cfg.ok) { const t = new EquityTrend(null, fetcher, clock); t.state = cfg.state; t.reason = cfg.reason; return t; }
-    const t = new EquityTrend(new AlpacaClient(cfg.keyId, cfg.secret, fetcher), fetcher, clock);
+    if (!cfg.ok) {
+      // A paper endpoint that is not Alpaca's is a setup mistake to fix, not a reason to carry on quietly.
+      const watch = cfg.state !== 'refused' && (env.AXON_STOCK_SIGNALS ?? '').toLowerCase() !== 'off';
+      const t = new EquityTrend(null, fetcher, clock, { ...opts, watch }); t.state = cfg.state; t.reason = cfg.reason; return t;
+    }
+    const t = new EquityTrend(new AlpacaClient(cfg.keyId, cfg.secret, fetcher), fetcher, clock, opts);
     t.state = 'connecting'; t.reason = 'keys found; connects when AXON finishes starting';
     return t;
   }
 
   /** Check the paper account, then look at the rule now and every TREND.checkMs. */
   async start(opts: { autoPoll?: boolean } = {}) {
-    if (!this.client) return;
+    if (!this.client) {
+      if (!this.watch) return;
+      this.state = 'watching';
+      this.reason = `signals only, no orders: ${this.reason}`;
+      if (opts.autoPoll !== false) this.timer = setInterval(() => void this.check(), TREND.checkMs);
+      return;
+    }
     try {
       await this.client.verify();
       this.state = 'ready';
@@ -142,13 +157,13 @@ export class EquityTrend {
 
   /** One pass: read the closes, settle orders in flight, send an order wherever holdings and the rule disagree. */
   check(): Promise<void> {
-    if (this.state !== 'ready') return Promise.resolve();
+    if (this.state !== 'ready' && this.state !== 'watching') return Promise.resolve();
     if (!this.busy) this.busy = this.pass().catch((e) => this.note(e)).finally(() => { this.busy = null; });
     return this.busy;
   }
 
   private async pass() {
-    const t = this.clock(), s = { ...fresh(), ...getSetting<Partial<Saved>>(KEY, {}) } as Saved;
+    const t = this.clock(), s = { ...fresh(), ...getSetting<Partial<Saved>>(KEY, {}) } as Saved, watching = !this.client;
     s.started ??= t;
     let positions: Map<string, number> | null = null;
     const heldAtBroker = async (sym: string) => {
@@ -159,6 +174,7 @@ export class EquityTrend {
       try {
         const sig = trendSignal(closedBars(await this.bars(sym, t), t));
         this.signals[sym] = sig;
+        if (watching) continue;
         if (sig && !s.base[sym]) s.base[sym] = { date: sig.date, raw: sig.raw };
         if (s.open[sym]) await this.settle(s, sym);
         if (s.open[sym] || !sig || sig.above === null) continue;
@@ -179,7 +195,7 @@ export class EquityTrend {
       } catch (e) { this.note(e, sym); }
     }
     this.lastCheck = t;
-    setSetting(KEY, s);
+    if (!watching) setSetting(KEY, s); // signals only: nothing was held or sent, so nothing to remember
   }
 
   /**

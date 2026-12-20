@@ -1,6 +1,7 @@
 // STOCKS: the 200-day trend rule on SPY, QQQ and the 30 biggest US stocks, paper-traded on Alpaca
 // (server/broker/equity-trend.ts). Every name with its price against its 200-day average, what the rule says after the
-// last close, what is held or queued, and each paper trade marked on the chart.
+// last close, what is held or queued, and each paper trade marked on the chart. Where AXON has no broker keys (the
+// public demo) the runner is "watching": the same signals and charts, with no orders and nothing held.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createChart, LineSeries, LineStyle, createSeriesMarkers, CrosshairMode,
   type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type IPriceLine, type SeriesMarker, type Time } from 'lightweight-charts';
@@ -24,7 +25,9 @@ const nyDate = (ms: number) => new Date(ms).toLocaleDateString('en-CA', { timeZo
 const money = (x: number | null | undefined) => (ok(x) ? `${x >= 0 ? '+' : '-'}${usd(Math.abs(x))}` : '—');
 
 /** One plain label for where a name stands: queued, held, or what the rule says. */
-function stand(r: any): { label: string; tag: string; group: number; say: string } {
+function stand(r: any, watch: boolean): { label: string; tag: string; group: number; say: string } {
+  if (watch && r.want === 'hold') return { label: 'rule: hold', tag: 'held', group: 1,
+    say: 'Closed above its 200-day average, so the rule would hold it. This copy has no broker keys and sends no orders.' };
   if (r.pending) return { label: `${r.pending.side} ${r.pending.qty} queued`, tag: r.pending.side === 'buy' ? 'q-buy' : 'q-sell', group: 0,
     say: `${r.pending.side === 'buy' ? 'Buying' : 'Selling'} ${r.pending.qty} share${r.pending.qty === 1 ? '' : 's'} at the next open.` };
   if (r.held) return r.want === 'out'
@@ -37,6 +40,9 @@ function stand(r: any): { label: string; tag: string; group: number; say: string
   return { label: 'no data', tag: 'out', group: 2, say: 'Not enough daily closes yet.' };
 }
 const GROUPS = ['Holding or queued', 'Above the average, not held', 'Below the average · out'];
+const WATCH_GROUPS = ['Holding or queued', 'Above the average · rule holds', 'Below the average · rule is out'];
+/** The 200-day average in today's (unadjusted) prices: roughly the close that would flip the rule. */
+const flipAt = (s: any) => (s && ok(s.sma) && ok(s.raw) && s.close ? (s.sma * s.raw) / s.close : null);
 
 export function StocksPage() {
   const { data: t, err } = usePoll<any>('/broker/trend', 30_000);
@@ -45,7 +51,7 @@ export function StocksPage() {
   const [range, setRange] = useState<string>(() => localStorage.getItem('axon.stk.range') ?? '1Y');
 
   const rows: any[] = useMemo(() => {
-    const xs = (t?.symbols ?? []).map((r: any) => ({ ...r, st: stand(r) }));
+    const xs = (t?.symbols ?? []).map((r: any) => ({ ...r, st: stand(r, t?.state === 'watching') }));
     return xs.sort((a: any, b: any) => a.st.group - b.st.group || (b.signal?.gap ?? -9) - (a.signal?.gap ?? -9));
   }, [t]);
   const sym = pick && rows.some((r) => r.symbol === pick) ? pick : rows[0]?.symbol ?? 'SPY';
@@ -64,6 +70,7 @@ export function StocksPage() {
     </div></div>
   );
 
+  const watch = t.state === 'watching';
   const T = t.totals ?? {};
   const queued = rows.filter((x) => x.pending).length;
   const lastDate = rows.map((x) => x.signal?.date).filter(Boolean).sort().pop();
@@ -75,15 +82,17 @@ export function StocksPage() {
           <span className="ttl nowrap">Stocks · 200-day trend</span>
           <div className="sp">
             <span className="dim2 ell">hold while the daily close is above the 200-day average, sell when it closes below · fills at the next open</span>
-            <span className="b paper">PAPER</span>
-            <span className={`b ${t.state === 'ready' ? 'live' : t.state === 'error' ? 'error' : 'connecting'}`} title={t.reason}>{t.state}</span>
+            <span className="b paper">{watch ? 'SIGNALS ONLY' : 'PAPER'}</span>
+            <span className={`b ${t.state === 'ready' || watch ? 'live' : t.state === 'error' ? 'error' : 'connecting'}`} title={t.reason}>{t.state}</span>
           </div>
         </div>
         <div className="stk-kpis">
           <Kpi k="Rule says hold" v={<>{T.ruleSaysHold ?? '—'}<span className="dim2"> / {T.slots ?? '—'}</span></>} s="closed above their 200-day average" />
-          <Kpi k="Holding" v={T.holding ?? '—'} s={`${usd(T.invested, 0)} in shares${queued ? ` · ${queued} order${queued === 1 ? '' : 's'} queued` : ''}`} />
-          <Kpi k="Paper P&L" v={<span className={cls((T.realized ?? 0) + (T.unrealized ?? 0))}>{money((T.realized ?? 0) + (T.unrealized ?? 0))}</span>} s={`${pct(T.ruleReturn)} of ${usd(T.slotUsd, 0)} in slots`} />
-          <Kpi k="Just holding all" v={<span className={cls(T.holdOnly)}>{pct(T.holdOnly)}</span>} s="every slot bought at the first close and held" />
+          {watch ? <Kpi k="Orders" v="none" s="this copy has no broker keys, so it only shows the signals" /> : <>
+            <Kpi k="Holding" v={T.holding ?? '—'} s={`${usd(T.invested, 0)} in shares${queued ? ` · ${queued} order${queued === 1 ? '' : 's'} queued` : ''}`} />
+            <Kpi k="Paper P&L" v={<span className={cls((T.realized ?? 0) + (T.unrealized ?? 0))}>{money((T.realized ?? 0) + (T.unrealized ?? 0))}</span>} s={`${pct(T.ruleReturn)} of ${usd(T.slotUsd, 0)} in slots`} />
+            <Kpi k="Just holding all" v={<span className={cls(T.holdOnly)}>{pct(T.holdOnly)}</span>} s="every slot bought at the first close and held" />
+          </>}
           <Kpi k="Last close" v={lastDate ?? '—'} s={`checked ${ago(t.lastCheck)} ago · next after 4:20pm NY`} />
           {t.lastError && <Kpi k="Last error" v={<span className="dn">{ago(t.lastError.ts)} ago</span>} s={t.lastError.msg.slice(0, 80)} />}
         </div>
@@ -101,11 +110,20 @@ export function StocksPage() {
         <div className="stk-range seg">{RANGES.map(([k]) => <button key={k} className={k === range ? 'on' : ''} onClick={() => { setRange(k); localStorage.setItem('axon.stk.range', k); }}>{k}</button>)}</div>
         {ch?.symbol === sym && ch.points?.length ? <StockChart sym={sym} points={ch.points} trades={trades} entry={r?.held?.avg ?? null} bars={RANGES.find(([k]) => k === range)![1]} />
           : <div className="empty">{ch ? 'No daily closes cached yet. They load on the runner\'s first check after AXON starts.' : 'loading…'}</div>}
-        <div className="stk-legend dim2"><i style={{ background: UP }} /> above the average <i style={{ background: DN }} /> below <i style={{ background: AVG }} /> 200-day average <span>▲ paper buy ▼ paper sell</span></div>
+        <div className="stk-legend dim2"><i style={{ background: UP }} /> above the average <i style={{ background: DN }} /> below <i style={{ background: AVG }} /> 200-day average {!watch && <span>▲ paper buy ▼ paper sell</span>}</div>
       </div>
 
       <div className="panel stk-detail">
-        {r ? <>
+        {r && watch ? <>
+          <div className="stk-cells">
+            <Cell k="Slot" v={usd(r.usd, 0)} />
+            <Cell k="Close" v={num(r.signal?.raw)} s={r.signal?.date} />
+            <Cell k="Rule says" v={r.want === 'hold' ? <span className="up">hold</span> : r.want === 'out' ? <span className="dn">out</span> : '—'} />
+            <Cell k={r.want === 'hold' ? 'Out below' : 'In above'} v={num(flipAt(r.signal))} s="200-day avg" />
+            <Cell k="Gap" v={<span className={cls(r.signal?.gap)}>{pct(r.signal?.gap, 1)}</span>} />
+          </div>
+          <div className="stk-trades"><span className="dim2">No orders here: this copy of AXON has no broker keys. With Alpaca paper keys it buys and sells these at the next open.</span></div>
+        </> : r ? <>
           <div className="stk-cells">
             <Cell k="Slot" v={usd(r.usd, 0)} />
             <Cell k="Holding" v={r.held ? `${r.held.qty} @ ${num(r.held.avg)}` : r.pending ? `${r.pending.qty} queued` : 'none'} />
@@ -135,7 +153,7 @@ export function StocksPage() {
             if (!xs.length) return null;
             return (
               <div key={g}>
-                <div className="stk-group">{g} <span>{xs.length}</span></div>
+                <div className="stk-group">{watch ? WATCH_GROUPS[gi] : g} <span>{xs.length}</span></div>
                 {xs.map((x) => (
                   <div key={x.symbol} className={`stk-row ${x.symbol === sym ? 'on' : ''}`} onClick={() => choose(x.symbol)}>
                     <div className="ell"><div className="stk-sym">{x.symbol}</div><div className="stk-name ell">{NAMES[x.symbol] ?? ''}</div></div>

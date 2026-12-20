@@ -6,7 +6,7 @@ engine behind an independent deterministic risk gate. It also paper-trades a 200
 an Alpaca paper account. It runs entirely on your machine.
 
 **Try it:** https://axon-demo-3pc3.onrender.com is a public, read-only demo: nothing can be changed, and it has no
-Alpaca keys, so stock trading is off there. It runs on a free plan, so the first visit can take a minute to wake it up.
+Alpaca keys, so the STOCKS page there shows the rule's signals and charts but places no orders. It runs on a free plan, so the first visit can take a minute to wake it up.
 
 **It does not trade real money.** Live trading is not implemented in this build. No exchange credentials are used, and
 the optional Alpaca keys must be for a paper account (AXON refuses anything else).
@@ -113,7 +113,8 @@ npm run dev
 | `AXON_STOP_COST_MULT` | 4 | Minimum stop distance in round-trip costs |
 | `AXON_DEEP_REFRESH` | on | `off` stops the server from refreshing the long history and the year-long test |
 | `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` | unset | Optional Alpaca **paper** keys. When set, AXON mirrors its paper decisions to your Alpaca paper account and compares the fills (EXEC page), and paper-trades the stock rule (STOCKS page). Paper endpoint and paper accounts only; see `.env.example` |
-| `AXON_ALPACA` | unset | `off` keeps the Alpaca mirror and the stock runner off even when keys are present |
+| `AXON_ALPACA` | unset | `off` keeps the Alpaca mirror off and the stock runner to signals only (no orders) even when keys are present |
+| `AXON_STOCK_SIGNALS` | unset | `off` stops the stock runner fetching daily closes when it has no keys, so STOCKS shows nothing |
 | `ANTHROPIC_API_KEY` | unset | Optional. Enables LLM-written briefs; without it briefs are deterministic |
 | `AXON_LLM_MODEL` | `claude-haiku-5-5` | Model for briefs when the key is set |
 | `AXON_DEBUG` | unset | Verbose logging |

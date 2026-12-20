@@ -69,7 +69,7 @@ const CHECKS: [string, string][] = [
   ['strategies', 'Strategy registry'],
   ['sandbox', 'Research sandbox (worker self-test)'],
   ['alpaca', 'Alpaca paper broker (optional mirror)'],
-  ['stocks', 'Stock ETF 200-day trend rule on Alpaca paper (optional)'],
+  ['stocks', 'Stock 200-day trend rule (Alpaca paper, or signals only)'],
   ['agents', 'Agent runtime'],
   ['llm', 'LLM synthesis (optional)'],
   ['onchain', 'On-chain provider'],
@@ -201,7 +201,7 @@ async function main() {
   await boot.run('stocks', async () => {
     await equityTrend.start();
     const st = equityTrend.status();
-    if (st.state === 'ready') { void equityTrend.check(); return ['ok', st.reason]; }
+    if (st.state === 'ready' || st.state === 'watching') { void equityTrend.check(); return ['ok', st.reason]; }
     if (st.state === 'off' || st.state === 'no_keys') return ['blocked', st.reason];
     return ['fail', st.reason];
   });

@@ -215,12 +215,35 @@ describe('paper trading it on Alpaca', () => {
     expect(new Set(TREND.sleeves.map((x) => x.symbol)).size).toBe(32);
   });
 
-  test('is off with AXON_ALPACA=off (the public demo) and makes no requests', async () => {
+  test('with AXON_ALPACA=off (the public demo) it shows the rule and never touches the broker', async () => {
     const { w, fetcher } = fakeWorld();
-    const t = EquityTrend.fromEnv({ AXON_ALPACA: 'off', APCA_API_KEY_ID: 'k', APCA_API_SECRET_KEY: 's' }, fetcher as any);
+    const brokerCalls: string[] = [];
+    const spy = async (url: string, init?: RequestInit) => { if (!url.includes('yahoo')) brokerCalls.push(url); return fetcher(url, init); };
+    const t = EquityTrend.fromEnv({ AXON_ALPACA: 'off', APCA_API_KEY_ID: 'k', APCA_API_SECRET_KEY: 's' }, spy as any, () => FRI_1630_NY, { sleeves: SLOTS, gapMs: 0 });
     await t.start({ autoPoll: false });
+    expect(t.state).toBe('watching');
+    expect(t.reason).toContain('signals only');
     await t.check();
-    expect(t.state).toBe('off');
+    expect(w.yahooCalls).toBe(2);
+    expect(brokerCalls).toHaveLength(0);
+    const st = t.status();
+    expect(st.symbols.map((r) => [r.symbol, r.want, r.held, r.pending])).toEqual([['SPY', 'hold', null, null], ['QQQ', 'out', null, null]]);
+    expect(st.totals.ruleSaysHold).toBe(1);
+    expect(t.chart('SPY')).toHaveLength(250);
+    expect(getDb().query("SELECT count(*) AS n FROM settings WHERE key = 'equity_trend'").get()).toEqual({ n: 0 }); // nothing saved
+  });
+
+  test('no keys in .env also means signals only; AXON_STOCK_SIGNALS=off or a non-paper endpoint means fully off', async () => {
+    const { w, fetcher } = fakeWorld();
+    const none = EquityTrend.fromEnv({}, fetcher as any, () => FRI_1630_NY, { sleeves: SLOTS, gapMs: 0 });
+    await none.start({ autoPoll: false });
+    expect(none.state).toBe('watching');
+    for (const env of [{ AXON_ALPACA: 'off', AXON_STOCK_SIGNALS: 'off' }, { APCA_API_KEY_ID: 'k', APCA_API_SECRET_KEY: 's', APCA_API_BASE_URL: 'https://api.alpaca.markets' }]) {
+      const t = EquityTrend.fromEnv(env, fetcher as any, () => FRI_1630_NY, { sleeves: SLOTS, gapMs: 0 });
+      await t.start({ autoPoll: false });
+      await t.check();
+      expect(['off', 'refused']).toContain(t.state);
+    }
     expect(w.yahooCalls).toBe(0);
     expect(w.sent).toHaveLength(0);
   });
