@@ -74,13 +74,21 @@ export function usePoll<T = any>(path: string | null, ms = 5000, deps: unknown[]
   const [data, setData] = useState<T | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const alive = useRef(true);
-  const load = () => { if (!path) return; api<T>(path).then((d) => { if (alive.current) { setData(d); setErr(null); } }).catch((e) => alive.current && setErr(e.message)); };
+  // bumped whenever the path (or a dep) changes, so a slow reply for the old path can't land on top of the new one
+  const gen = useRef(0);
+  const load = () => {
+    if (!path) return;
+    const g = gen.current;
+    api<T>(path).then((d) => { if (alive.current && g === gen.current) { setData(d); setErr(null); } })
+      .catch((e) => { if (alive.current && g === gen.current) setErr(e.message); });
+  };
   useEffect(() => {
     alive.current = true;
+    gen.current++;
     setData(null);
     load();
     const t = ms > 0 ? setInterval(load, ms) : null;
-    return () => { alive.current = false; if (t) clearInterval(t); };
+    return () => { alive.current = false; gen.current++; if (t) clearInterval(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, ms, ...deps]);
   return { data, err, reload: load };

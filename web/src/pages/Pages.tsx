@@ -8,10 +8,11 @@ import { ExecPage, RiskPage, PortPage, LabPage } from './TradePages';
 import { BotPage } from './BotPage';
 import { GuidePage } from './GuidePage';
 import { TradesPage } from './TradesPage';
+import { StocksPage } from './StocksPage';
 
 const MAP: Record<string, () => React.ReactElement> = {
   MKT: MktPage, CHART: ChartPage, FLOW: FlowPage, LIQ: LiqPage, DERIV: DerivPage, XVEN: XvenPage, HEAT: HeatPage, CAP: CapPage,
-  RADAR: RadarPage, REGIME: RegimePage, ALPHA: AlphaPage, AGENT: AgentPage, BOT: BotPage, TRADES: TradesPage, GUIDE: GuidePage, EXEC: ExecPage, RISK: RiskPage, PORT: PortPage,
+  RADAR: RadarPage, REGIME: RegimePage, ALPHA: AlphaPage, AGENT: AgentPage, BOT: BotPage, TRADES: TradesPage, STOCK: StocksPage, GUIDE: GuidePage, EXEC: ExecPage, RISK: RiskPage, PORT: PortPage,
   LAB: LabPage, MEM: MemPage, ORACLE: OraclePage, NEWS: NewsPage, FUND: FundPage, WHALE: WhalePage, SYS: SysPage,
 };
 

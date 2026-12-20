@@ -618,3 +618,41 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .pal-empty { padding: 18px; text-align: center; color: var(--tx3); font: 400 12px var(--sans); }
 .pal-foot { display: flex; justify-content: space-between; padding: 7px 14px; border-top: 1px solid var(--line); font: 600 9px var(--mono); letter-spacing: .12em; color: var(--tx3); text-transform: uppercase; }
 .bot-pos { font-weight: 700; padding: 0 6px; border-left: 1px solid var(--line2); margin-left: 2px; }
+
+/* STOCKS: the 200-day trend rule on stocks (pages/StocksPage.tsx) */
+.stk { display: grid; grid-template-columns: minmax(0, 1fr) clamp(290px, 28%, 360px); grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; padding: 6px; height: 100%; box-sizing: border-box; background: var(--bg); }
+.stk-head { grid-column: 1 / 3; grid-row: 1; flex: none; }
+.stk-chart { grid-column: 1; grid-row: 2; min-height: 260px; }
+.stk-detail { grid-column: 1; grid-row: 3; flex: none; }
+.stk-list { grid-column: 2; grid-row: 2 / 4; }
+.stk-kpis { display: flex; flex-wrap: wrap; }
+.stk-kpi { flex: 1 1 0; padding: 8px 14px 9px 12px; border-right: 1px solid var(--line); min-width: 128px; }
+.stk-kpi .v { font: 700 19px var(--display); color: #fff; letter-spacing: -.02em; margin-top: 3px; }
+.stk-kpi .s { color: var(--tx3); font: 10.5px var(--sans); margin-top: 2px; }
+.stk-overlay { position: absolute; top: 10px; left: 14px; right: 150px; z-index: 3; pointer-events: none; display: flex; flex-direction: column; gap: 3px; }
+.stk-big { font: 800 24px var(--display); color: #fff; letter-spacing: -.01em; }
+.stk-co { font: 500 13px var(--sans); color: var(--tx3); letter-spacing: 0; margin-left: 4px; }
+.stk-say { font: 11px var(--sans); color: var(--tx2); display: flex; align-items: center; gap: 7px; }
+.stk-range { position: absolute; top: 10px; right: 64px; z-index: 3; }
+.stk-legend { position: absolute; left: 14px; bottom: 30px; z-index: 3; pointer-events: none; font: 10px var(--sans); display: flex; align-items: center; gap: 6px; background: rgba(2,3,4,.7); padding: 2px 6px; border-radius: 3px; }
+.stk-legend i { display: inline-block; width: 10px; height: 2px; border-radius: 1px; }
+.stk-legend span { margin-left: 6px; }
+.stk-tag { display: inline-block; font: 700 9px var(--mono); letter-spacing: .07em; padding: 0 5px; line-height: 15px; border-radius: 3px; border: 1px solid var(--line2); color: var(--tx2); text-transform: uppercase; white-space: nowrap; }
+.stk-tag.held { color: var(--up); border-color: #14543a; background: rgba(25,214,142,.08); }
+.stk-tag.q-buy { color: #00140b; background: var(--up); border-color: var(--up); }
+.stk-tag.q-sell { color: #fff; background: var(--dn); border-color: var(--dn); }
+.stk-tag.warn { color: var(--warn); border-color: #5b4a12; }
+.stk-tag.out { color: var(--tx3); }
+.stk-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); border-bottom: 1px solid var(--line); }
+.stk-cell { padding: 6px 10px; border-right: 1px solid var(--line); min-width: 0; }
+.stk-cell .v { color: #fff; font-weight: 700; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stk-trades { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 7px 12px; font-size: 11px; }
+.stk-trade { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.stk-group { padding: 7px 10px 5px; font: 600 9.5px var(--sans); letter-spacing: .1em; color: var(--tx3); text-transform: uppercase; background: var(--bg1); position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+.stk-row { display: grid; grid-template-columns: minmax(0, 1fr) 108px 76px; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid #0d1116; cursor: pointer; transition: background .12s; }
+.stk-row:hover { background: #0b0f14; }
+.stk-row.on { background: rgba(58,141,255,.09); box-shadow: inset 2px 0 0 var(--blue); }
+.stk-row .r { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.stk-sym { color: #fff; font-weight: 700; }
+.stk-name { color: var(--tx3); font: 10.5px var(--sans); }
+.stk-cell .k-lbl, .stk-cell .dim2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -92,8 +92,23 @@ const mirrorOn = () => alpacaMirror.state !== 'off' && alpacaMirror.state !== 'n
 get('/broker/alpaca', (_r, _p, url) => ({ asOf: now(), ...alpacaMirror.status(),
   comparison: mirrorOn() ? mirrorComparison(qn(url, 'limit', 30, 1, 200)) : [],
   orders: mirrorOn() ? recentBrokerOrders(50) : [], trend: equityTrend.status() }));
-// the 200-day trend rule on SPY and QQQ (broker/equity-trend.ts), paper only
+// the 200-day trend rule on SPY, QQQ and the biggest US stocks (broker/equity-trend.ts), paper only
 get('/broker/trend', () => ({ asOf: now(), ...equityTrend.status() }));
+// daily closes and the 200-day average for the STOCKS page, from the runner's own cache (no extra fetches)
+get('/broker/trend/sparks', (_r, _p, url) => {
+  const n = qn(url, 'n', 130, 10, 520);
+  const series: Record<string, { close: number[]; avg: (number | null)[] }> = {};
+  for (const s of equityTrend.symbols()) {
+    const pts = equityTrend.chart(s, n);
+    if (pts) series[s] = { close: pts.map((p) => p.close), avg: pts.map((p) => p.avg) };
+  }
+  return { asOf: now(), n, series };
+});
+get('/broker/trend/chart', (_r, _p, url) => {
+  const symbol = need(q(url, 'symbol'), 'symbol').toUpperCase();
+  if (!equityTrend.symbols().includes(symbol)) throw new ApiError(404, `${symbol} is not one of the trend rule's symbols`);
+  return { asOf: now(), symbol, points: equityTrend.chart(symbol) ?? [] };
+});
 
 // ---------- paper ----------
 get('/paper/account', () => ({ asOf: now(), ...paper.equity(), peak: paper.peakEquity, startingCash: PAPER_CONFIG.startingCash,

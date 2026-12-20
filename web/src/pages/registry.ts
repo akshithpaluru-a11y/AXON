@@ -16,6 +16,7 @@ export const PAGES: PageDef[] = [
   { code: 'AGENT', name: 'Agent Network', desc: 'Agent status, jobs, configuration, pause/resume' },
   { code: 'BOT', name: 'Bot Performance', desc: 'How the bot is doing: account return, every buy and sell, % per trade, keep/improve/retire reviews' },
   { code: 'TRADES', name: 'Bot Trades Visual', desc: 'Chart with every bot buy and sell marked, each round trip\'s result, and Mini Claude at the trading desk' },
+  { code: 'STOCK', name: 'Stocks', desc: 'Paper stock trading: the 200-day trend rule on SPY, QQQ and 30 big US stocks, each chart against its average, and every trade' },
   { code: 'EXEC', name: 'Execution', desc: 'Paper orders, fills, state machine, slippage and latency' },
   { code: 'RISK', name: 'Risk', desc: 'Risk policy, gate decisions, kill switch, flatten' },
   { code: 'PORT', name: 'Portfolio', desc: 'Paper positions, equity curve, performance by strategy' },

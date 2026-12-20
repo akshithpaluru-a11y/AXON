@@ -182,6 +182,27 @@ export class EquityTrend {
     setSetting(KEY, s);
   }
 
+  /**
+   * Daily closes with the 200-day average for charts, from the bars the runner already cached (never fetches, so
+   * it is empty until the first check). `close` is the split-adjusted close the orders trade at. The average is
+   * taken on dividend-adjusted closes, exactly as the rule does, then put in the same terms as `close`.
+   */
+  chart(sym: string, n = 520): { d: string; close: number; avg: number | null }[] | null {
+    const hit = this.daily.get(sym);
+    if (!hit) return null;
+    const bars = closedBars(hit.bars, this.clock()), w = TREND.days;
+    let sum = 0;
+    const pts = bars.map((b, i) => {
+      sum += b.c;
+      if (i >= w) sum -= bars[i - w].c;
+      return { d: b.d, close: b.raw, avg: i >= w - 1 ? (sum / w) * (b.raw / b.c) : null };
+    });
+    return pts.slice(-n);
+  }
+
+  /** The symbols the runner covers, in slot order. */
+  symbols() { return this.sleeves.map((x) => x.symbol); }
+
   /** Daily bars, fetched again once they are refetchMs old or a close has come in since. */
   private async bars(sym: string, t: number) {
     const c = this.daily.get(sym);
@@ -286,7 +307,7 @@ export class EquityTrend {
         holdOnly: holdRets.length ? holdRets.reduce((a, x) => a + x, 0) / holdRets.length : null,
       },
       symbols: rows,
-      trades: s.trades.slice(-20).reverse(),
+      trades: s.trades.slice(-60).reverse(),
     };
   }
 }

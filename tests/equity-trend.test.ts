@@ -17,7 +17,7 @@ function fakeWorld() {
   const w = {
     closes: { SPY: ramp(250, 500, 680), QQQ: ramp(250, 700, 500) } as Record<string, number[]>,
     positions: [] as { symbol: string; qty: string; avg_entry_price: string }[],
-    orders: new Map<string, any>(), sent: [] as any[], refuse: false, yahooCalls: 0,
+    adj: {} as Record<string, number[]>, orders: new Map<string, any>(), sent: [] as any[], refuse: false, yahooCalls: 0,
   };
   const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
   const fetcher = async (url: string, init?: RequestInit) => {
@@ -25,7 +25,7 @@ function fakeWorld() {
     if (u.host.includes('yahoo')) {
       w.yahooCalls++;
       const sym = decodeURIComponent(u.pathname.split('/').pop()!), c = w.closes[sym], days = weekdays(c.length);
-      return json({ chart: { result: [{ timestamp: days.map((d) => Date.parse(`${d}T14:30:00Z`) / 1000), indicators: { quote: [{ close: c }], adjclose: [{ adjclose: c }] } }] } });
+      return json({ chart: { result: [{ timestamp: days.map((d) => Date.parse(`${d}T14:30:00Z`) / 1000), indicators: { quote: [{ close: c }], adjclose: [{ adjclose: w.adj[sym] ?? c }] } }] } });
     }
     if (u.pathname === '/v2/account') return json({ account_number: 'PA0TEST', status: 'ACTIVE', currency: 'USD', cash: '50000', equity: '50000', buying_power: '50000' });
     if (u.pathname === '/v2/positions') return json(w.positions);
@@ -188,6 +188,25 @@ describe('paper trading it on Alpaca', () => {
     clock = FRI_1630_NY; await t.check(); expect(w.yahooCalls).toBe(4); // the close came in
     clock += 60 * 60_000; await t.check(); expect(w.yahooCalls).toBe(4);
     clock += TREND.refetchMs; await t.check(); expect(w.yahooCalls).toBe(6); // old
+  });
+
+  test('chart points: the price, and the 200-day average put in the same terms', async () => {
+    const { w, fetcher } = fakeWorld();
+    const c = ramp(260, 100, 160);
+    w.closes.SPY = c;
+    w.adj.SPY = c.map((x, i) => x * (0.8 + (0.2 * i) / 259)); // dividends make older adjusted closes lower
+    const t = make(fetcher, () => FRI_1630_NY, [{ symbol: 'SPY', usd: 10_000 }]);
+    expect(t.chart('SPY')).toBeNull(); // nothing cached yet, and it never fetches on its own
+    await t.start({ autoPoll: false });
+    await t.check();
+    const pts = t.chart('SPY')!;
+    expect(pts).toHaveLength(260);
+    expect(pts[198].avg).toBeNull();
+    const a = w.adj.SPY, sma = a.slice(-200).reduce((x, y) => x + y, 0) / 200;
+    expect(pts[259]).toMatchObject({ d: '2026-12-18', close: 160 });
+    expect(pts[259].avg!).toBeCloseTo((sma * 160) / a[259], 6);
+    expect(t.status().symbols[0].signal!.gap).toBeCloseTo(160 / pts[259].avg! - 1, 9); // the chart agrees with the rule
+    expect(t.chart('SPY', 50)).toHaveLength(50);
   });
 
   test('the default slots: SPY and QQQ at $10k, 30 big stocks at $2k', () => {
