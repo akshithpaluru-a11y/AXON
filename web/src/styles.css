@@ -656,3 +656,15 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .stk-sym { color: #fff; font-weight: 700; }
 .stk-name { color: var(--tx3); font: 10.5px var(--sans); }
 .stk-cell .k-lbl, .stk-cell .dim2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* COPY: the stock bot in one plain table */
+.copy { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; padding: 6px; height: 100%; box-sizing: border-box; background: var(--bg); }
+.copy-head { flex: none; }
+.copy-how { padding: 9px 12px 4px; color: var(--tx2); font: 12px/1.55 var(--sans); max-width: 980px; }
+.copy-how b { color: #fff; font-weight: 600; }
+.copy-next { display: flex; flex-wrap: wrap; border-top: 1px solid var(--line); margin-top: 6px; }
+.copy-box { flex: 1 1 0; min-width: 220px; padding: 8px 12px 10px; border-right: 1px solid var(--line); }
+.copy-syms { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.copy-table table.t td { height: 24px; }
+.copy-note { padding: 6px 12px 8px; border-top: 1px solid var(--line); flex: none; }
+.copy-co { display: inline-block; max-width: 118px; vertical-align: bottom; }

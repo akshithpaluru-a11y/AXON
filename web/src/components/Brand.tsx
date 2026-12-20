@@ -18,7 +18,7 @@ export function AxonMark({ size = 18, glow = false, className = 'mark' }: { size
 export const NAV_GROUPS: { k: string; color: string; codes: string[] }[] = [
   { k: 'MKTS', color: '#3a8dff', codes: ['MKT', 'CHART', 'FLOW', 'LIQ', 'DERIV', 'XVEN', 'HEAT', 'CAP'] },
   { k: 'SGNL', color: '#a68bff', codes: ['RADAR', 'REGIME', 'ALPHA', 'AGENT'] },
-  { k: 'TRADE', color: '#ff8f1f', codes: ['BOT', 'TRADES', 'STOCK', 'EXEC', 'RISK', 'PORT', 'LAB'] },
+  { k: 'TRADE', color: '#ff8f1f', codes: ['BOT', 'TRADES', 'STOCK', 'COPY', 'EXEC', 'RISK', 'PORT', 'LAB'] },
   { k: 'INTEL', color: '#2fd4f0', codes: ['MEM', 'ORACLE', 'NEWS', 'FUND', 'WHALE', 'OPT', 'CAL'] },
   { k: 'SYS', color: '#566272', codes: ['GUIDE', 'SYS'] },
 ];
