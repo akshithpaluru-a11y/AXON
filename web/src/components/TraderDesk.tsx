@@ -10,7 +10,7 @@ import { ago, pct, usd, px } from '../lib/fmt';
 type Mood = 'up' | 'down' | 'flat' | 'hype';
 /** A real fill the desk is reacting to (from the server's position events), shown for a few seconds. */
 type Reaction = { kind: 'open' | 'win' | 'loss'; asset: string; side: 'long' | 'short'; pnl?: number | null; at: number };
-const C = { up: '#19d68e', dn: '#ff4d61', blue: '#3a8dff', brand: '#ff8f1f', tx2: '#8e9aa9', tx3: '#566272', warn: '#f5c451' };
+const C = { up: '#19d68e', dn: '#ff4d61', blue: '#3a8dff', brand: '#ff8f1f', tx2: '#8e9aa9', tx3: '#566272', warn: '#c2b2ff' };
 const TONE: Record<string, string> = { dim: C.tx2, warn: C.warn, info: C.blue, up: C.up, dn: C.dn };
 
 /** Deterministic skyline so the background never jumps between renders. */

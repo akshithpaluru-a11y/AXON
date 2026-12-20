@@ -56,7 +56,7 @@ export function NormChart() {
     const eth = new Map(series.ETH?.map((p) => [p.t, p.v]) ?? []);
     const spread = series.BTC.filter((p) => eth.has(p.t)).map((p) => ({ t: p.t, v: eth.get(p.t)! - p.v }));
     if (spread.length) {
-      const s = c.addSeries(BaselineSeries, { baseValue: { type: 'price', price: 0 }, topLineColor: '#ffd23f', topFillColor1: 'rgba(255,210,63,.45)', topFillColor2: 'rgba(255,210,63,.05)',
+      const s = c.addSeries(BaselineSeries, { baseValue: { type: 'price', price: 0 }, topLineColor: '#19d68e', topFillColor1: 'rgba(25,214,142,.40)', topFillColor2: 'rgba(25,214,142,.04)',
         bottomLineColor: '#ff4d61', bottomFillColor1: 'rgba(255,61,85,.05)', bottomFillColor2: 'rgba(255,61,85,.45)', lineWidth: 1, priceLineVisible: false }, 1);
       s.setData(pts(spread)); made.push(s);
       c.panes()[1]?.setStretchFactor(0.42);

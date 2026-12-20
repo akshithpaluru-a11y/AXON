@@ -49,12 +49,18 @@ export const cq = (x: number | null | undefined) => {
   return `${(x / 1000).toFixed(0)}k`;
 };
 
-/** Bloomberg-style heat cell: faint tint with coloured text for small moves, solid fill with white text for big ones. */
-export function heat(r: number | null | undefined, sat = 0.05): { background?: string; color?: string } {
+/** Heat cell as a magnitude bar: a tinted fill grows from the right edge with the size of the move (full at `sat`), over
+ *  a faint wash, with a solid edge tick. A quiet day stays quiet and a big mover stands out; text stays green/red and
+ *  turns white only on the largest moves. */
+export function heat(r: number | null | undefined, sat = 0.05): { background?: string; color?: string; boxShadow?: string } {
   if (!ok(r) || r === 0) return {};
-  const k = Math.max(-1, Math.min(1, r / sat));
-  const a = 0.14 + 0.76 * Math.abs(k);
-  return { background: `rgba(var(${k >= 0 ? '--upbg' : '--dnbg'}),${a.toFixed(3)})`, color: Math.abs(k) > 0.33 ? '#fff' : k >= 0 ? 'var(--up)' : 'var(--dn)' };
+  const k = Math.max(-1, Math.min(1, r / sat)), m = Math.abs(k), rgb = k >= 0 ? '--upbg' : '--dnbg';
+  const w = Math.max(8, Math.round(m * 100)), a = (0.16 + 0.3 * m).toFixed(3);
+  return {
+    background: `linear-gradient(to left, rgba(var(${rgb}),${a}) ${w}%, rgba(var(${rgb}),.05) ${w}%)`,
+    color: m > 0.7 ? '#fff' : k >= 0 ? 'var(--up)' : 'var(--dn)',
+    boxShadow: `inset -2px 0 0 rgba(var(${rgb}),${(0.45 + 0.55 * m).toFixed(2)})`,
+  };
 }
 
 /** Labels for the two legs of a trade: BUY → SELL for a long, SHORT → COVER for a short (sell first, buy back). */

@@ -10,7 +10,8 @@ import { Spark, Donut } from '../components/Spark';
 const color = (r: number | null | undefined) => {
   if (!ok(r)) return '#111821';
   const k = Math.max(-1, Math.min(1, r / 0.08));
-  return k >= 0 ? `rgba(var(--upbg),${0.22 + 0.7 * k})` : `rgba(var(--dnbg),${0.22 + 0.7 * -k})`;
+  // a quiet day stays graphite; colour builds with the size of the move (full at ±8%)
+  return k >= 0 ? `rgba(var(--upbg),${0.08 + 0.74 * k})` : `rgba(var(--dnbg),${0.08 + 0.74 * -k})`;
 };
 const EMPTY: any[] = [];
 

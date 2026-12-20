@@ -37,7 +37,7 @@ export function Watchlist() {
             return (
               <tr key={id} className={selected === id ? 'sel' : ''} onClick={() => select(id)} style={{ cursor: 'pointer' }} title={t ? `${t.source} · updated ${ago(t.ts)} ago` : 'no data from this venue'}>
                 <td><b className="wl-sym">{a.id}</b><span className={`wl-rg ${rg === 'trending_up' ? 'up' : rg === 'trending_down' ? 'dn' : 'dim2'}`} title={`regime: ${rg ?? 'unknown'}`}>{rg === 'trending_up' ? '▲' : rg === 'trending_down' ? '▼' : rg === 'range' ? '↔' : '·'}</span></td>
-                <td className={`r ${stale ? 'warn' : ''}`} style={stale ? undefined : { color: '#fff' }}>{t ? px(t.last) : <span className="dim2">n/a</span>}{stale && t ? ' ⚠' : ''}</td>
+                <td className="r" style={{ color: stale ? 'var(--tx3)' : '#fff' }}>{t ? px(t.last) : <span className="dim2">n/a</span>}{stale && t ? <span className="warn"> ⚠</span> : ''}</td>
                 <td className="r"><span className="hc" style={{ ...heat(ch, 0.06), minWidth: 56 }}>{pct(ch)}</span></td>
                 <td className="wl-sp"><Spark data={(sparks?.series?.[a.id] ?? []).map((b: any) => b.c)} w={42} h={14} /></td>
                 <td className="r dim wl-sprd">{spr !== null ? spr.toFixed(1) : '—'}</td>

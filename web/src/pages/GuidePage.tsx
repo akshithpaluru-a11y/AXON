@@ -2,7 +2,7 @@
 // keyboard, colours, and how to run it. Live numbers (thresholds, rules) come from the server where they exist.
 import { usePoll, goto } from '../lib/store';
 import { PAGES } from './registry';
-import { pct } from '../lib/fmt';
+import { pct, heat } from '../lib/fmt';
 
 const Code = ({ c }: { c: string }) => <span className="guide-code" onClick={() => goto(c)} title={`open ${c}`}>{c}</span>;
 const Key = ({ children }: { children: React.ReactNode }) => <kbd className="guide-kbd">{children}</kbd>;
@@ -113,13 +113,13 @@ export function GuidePage() {
 
         <Section n="4" title="Colours">
           <div className="guide-colors">
-            <div><span className="hc" style={{ background: 'rgb(0,196,110)', color: '#fff' }}>+2.4%</span> up / profit</div>
-            <div><span className="hc" style={{ background: 'rgb(232,36,58)', color: '#fff' }}>−1.8%</span> down / loss</div>
-            <div><span className="hc" style={{ background: 'rgba(0,196,110,.25)' }}>+0.2%</span> faint = small move</div>
-            <div><span className="amb" style={{ fontWeight: 700 }}>ORANGE</span> labels and headings</div>
-            <div><span style={{ color: '#fff', fontWeight: 700 }}>WHITE</span> live numbers</div>
+            <div><span className="hc" style={heat(0.054, 0.06)}>+5.4%</span> green = up / profit</div>
+            <div><span className="hc" style={heat(-0.018, 0.06)}>−1.8%</span> red = down / loss</div>
+            <div><span className="hc" style={heat(0.002, 0.06)}>+0.2%</span> the bar's length = the size of the move</div>
+            <div><span className="brand" style={{ fontWeight: 700 }}>ORANGE</span> the AXON mark, the open page and the selected row</div>
+            <div><span style={{ color: '#fff', fontWeight: 700 }}>WHITE</span> live numbers and symbols</div>
             <div><span className="blue" style={{ fontWeight: 700 }}>BLUE</span> maker (limit) fills, info</div>
-            <div><span className="warn" style={{ fontWeight: 700 }}>YELLOW</span> warnings, partial data</div>
+            <div><span className="warn" style={{ fontWeight: 700 }}>LILAC</span> warnings, stale or partial data</div>
           </div>
           <div className="dim2" style={{ marginTop: 6 }}>Pages marked PARTIAL show exactly what data is missing. Greyed-out pages are blocked because no real data source exists. They never show made-up numbers.</div>
         </Section>

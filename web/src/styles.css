@@ -668,3 +668,42 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .copy-table table.t td { height: 24px; }
 .copy-note { padding: 6px 12px 8px; border-top: 1px solid var(--line); flex: none; }
 .copy-co { display: inline-block; max-width: 118px; vertical-align: bottom; }
+
+/* =====================================================================================================================
+   AXON THEME v3 "Graphite & Ember" (on top of v2). Orange marks only the brand: the AXON mark, the open page and the
+   selected row. Data and symbols are white, labels cool grey, gains and losses green and red. Heat cells are magnitude
+   bars (lib/fmt.ts heat): the tinted fill grows with the move, so a big mover stands out and a quiet day stays quiet.
+   Caution is lilac, never yellow.
+   ===================================================================================================================== */
+:root {
+  --bg: #030405; --bg1: #080a0d; --bg2: #0c0f13; --bg3: #12161b; --line: #161b22; --line2: #222934; --line3: #2e3744;
+  --warn: #c2b2ff; --warn-line: #3a3360; --ember: 255, 143, 31;
+}
+.brand { color: var(--brand); }
+.amb { color: #f3f6f9; font-weight: 600; }
+.intel-item .meta .amb { color: var(--tx2); font-weight: 600; letter-spacing: .05em; }
+.guide-cmd { border-left-color: var(--line3); }
+
+/* numbers line up in every column */
+table.t td, .hc, .stat .v, .big-num, .stk-kpi .v, .tb-clock, .tape-item .p { font-variant-numeric: tabular-nums; }
+
+/* panels: a faint top light instead of flat fills, and a neutral header tick (orange is not a label colour) */
+.panel { background: linear-gradient(180deg, #0a0d11 0, var(--bg1) 140px); }
+.ph { background: linear-gradient(180deg, #0c0f14, #090b0e); border-bottom-color: var(--line); }
+.ph .ttl { color: #e3e8ee; }
+.ph .ttl::before { width: 3px; height: 10px; border-radius: 1px; background: var(--line3); box-shadow: none; }
+
+/* heat cells: the bar itself comes from heat(); this is the shape */
+.hc { border-radius: 2px; padding: 0 6px; font-weight: 650; line-height: 18px; }
+
+/* the selected row is the one place a table uses orange */
+table.t tr.sel td { background: rgba(var(--ember), .075) !important; box-shadow: none; }
+table.t tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--brand); }
+table.t tr.sel .wl-sym, table.t tr.sel .amb { color: #fff; }
+.navbar .tab.on { background: linear-gradient(180deg, rgba(var(--ember), 0), rgba(var(--ember), .09)); }
+
+/* caution states: lilac text and hairline, no yellow anywhere */
+.b.warn, .b.stale, .b.connecting, .b.paused, .b.notice, .b.inf, .stk-tag.warn { color: var(--warn); border-color: var(--warn-line); }
+.dot.stale, .dot.connecting, .ic-row.warn i { background: var(--warn); }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
