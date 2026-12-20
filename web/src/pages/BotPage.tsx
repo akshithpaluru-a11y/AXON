@@ -327,6 +327,13 @@ function Readiness({ d }: { d: any }) {
 }
 
 /** "While you were away": what the bot did since you last had BOT open (or the last 8 / 24 hours). */
+/** The market-breadth skip reason in a few words (the pause note above the table explains it; the full text is the
+ *  cell's tooltip). Any other reason is shown as it is. */
+const shortWhy = (r: string) => {
+  const m = r.match(/^market too weak: (\d+%) of \d+ coins above their 50-day average \(needs (\d+%)\)/);
+  return m ? <span className="nowrap">market pause <span className="dim2">({m[1]} up, needs {m[2]})</span></span> : r;
+};
+
 /** Today's setups from the live strategies, what became of each and why, and how often they fire. Times are your local time. */
 const RESULT: Record<string, { s: string; label: string }> = {
   traded: { s: 'ok', label: 'TRADED' }, refused: { s: 'rejected', label: 'REFUSED' }, skipped: { s: 'idle', label: 'SKIPPED' },
@@ -373,7 +380,7 @@ function TodayPanel() {
                   <td className="nowrap">{hm(x.ts)}</td><td><b className="amb">{x.strategy}</b></td>
                   <td><b>{x.asset}</b>{x.direction === 'short' ? <span className="dn"> short</span> : null}</td>
                   <td><Badge s={RESULT[x.result]?.s ?? 'idle'}>{RESULT[x.result]?.label ?? x.result}</Badge></td>
-                  <td style={{ whiteSpace: 'normal', fontSize: 10.5 }} className="dim">{x.result === 'refused' ? <>risk check: {riskWhy(x.reason ?? '')}</> : x.reason}</td>
+                  <td style={{ whiteSpace: 'normal', fontSize: 10.5 }} className="dim" title={x.reason ?? ''}>{x.result === 'refused' ? <>risk check: {riskWhy(x.reason ?? '')}</> : shortWhy(x.reason ?? '')}</td>
                   <td className="r nowrap">{since_(x)}</td>
                 </tr>))}</tbody>
             </table>
