@@ -100,11 +100,13 @@ const recent: { id: string; fp: string[]; cluster: string; ts: number }[] = [];
 export const newsStats = { fetched: 0, inserted: 0, duplicates: 0, clustered: 0, feedErrors: {} as Record<string, string> };
 
 /** A feed that keeps failing (CoinDesk answers almost every poll with HTTP 429) rests for 10 min, doubling per failure up
- *  to 6 h, instead of being hit, and logged, on every poll. The count is forgotten only after 6 h with no failure: CoinDesk
- *  lets one poll through after each rest and refuses the next, and clearing on that one success kept it at 10 min (908
- *  refusals in the log by Dec 17). */
-export const FEED_REST_MIN_MS = 10 * 60_000, FEED_REST_MAX_MS = 6 * 3_600_000, FEED_FORGET_MS = 6 * 3_600_000;
-export const feedRest = new Map<string, { fails: number; until: number; last: number }>();
+ *  to 6 h, instead of being hit, and logged, on every poll. One success doesn't forget the count: CoinDesk lets one poll
+ *  through after each rest and refuses the next, and clearing on that one success kept it at 10 min (908 refusals in the
+ *  log by Dec 17). The count is forgotten after 6 h with no failure, or after FEED_CLEAR_STREAK successes in a row: the
+ *  Fed's site answers a stray 404 every few hours between normal polls, and without the streak those strays added up to
+ *  rests of 160 and 320 min (Dec 18 and 19), so the primary macro source sat out for hours at a time. */
+export const FEED_REST_MIN_MS = 10 * 60_000, FEED_REST_MAX_MS = 6 * 3_600_000, FEED_FORGET_MS = 6 * 3_600_000, FEED_CLEAR_STREAK = 3;
+export const feedRest = new Map<string, { fails: number; until: number; last: number; ok?: number }>();
 export function feedRestMs(fails: number) { return Math.min(FEED_REST_MAX_MS, FEED_REST_MIN_MS * 2 ** Math.max(0, fails - 1)); }
 
 export async function ingestNews(): Promise<NewsItem[]> {
@@ -123,7 +125,7 @@ export async function ingestNews(): Promise<NewsItem[]> {
       anyOk = true;
       delete newsStats.feedErrors[feed.id];
       const r = feedRest.get(feed.id);
-      if (r && now() - r.last < FEED_FORGET_MS) r.until = 0; else feedRest.delete(feed.id);
+      if (r && now() - r.last < FEED_FORGET_MS && (r.ok ?? 0) + 1 < FEED_CLEAR_STREAK) { r.until = 0; r.ok = (r.ok ?? 0) + 1; } else feedRest.delete(feed.id);
       for (const it of parseRss(xml).slice(0, 40)) {
         newsStats.fetched++;
         const id = sha(it.link).slice(0, 24);
@@ -157,7 +159,7 @@ export async function ingestNews(): Promise<NewsItem[]> {
     } catch (e) {
       const prev = feedRest.get(feed.id);
       const fails = (prev && now() - prev.last < FEED_FORGET_MS ? prev.fails : 0) + 1, rest = feedRestMs(fails);
-      feedRest.set(feed.id, { fails, until: now() + rest, last: now() });
+      feedRest.set(feed.id, { fails, until: now() + rest, last: now(), ok: 0 });
       newsStats.feedErrors[feed.id] = `${(e as Error).message} (resting ${Math.round(rest / 60_000)} min)`;
       log('warn', 'news', `${feed.id}: ${(e as Error).message}; resting ${Math.round(rest / 60_000)} min`);
     }
