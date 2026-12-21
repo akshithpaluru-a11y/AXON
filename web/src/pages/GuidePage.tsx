@@ -127,7 +127,7 @@ export function GuidePage() {
 
         <Section n="5" title="Safety switches">
           <ul>
-            <li><b className="dn">Kill switch</b> (EXEC, RISK): blocks every new buy right away. Sells still work so positions can be closed. Survives restarts.</li>
+            <li><b className="dn">Kill switch</b> (EXEC, RISK): blocks every new buy right away, crypto and stocks, and cancels buys still waiting to fill. Sells still work so positions can be closed. Survives restarts.</li>
             <li><b>Flatten</b>: closes every open position at market.</li>
             <li><b>Retire / reactivate</b> a strategy on BOT.</li>
             <li>Risk limits live on RISK. Changing one needs a written reason and is versioned in the audit log.</li>

@@ -39,20 +39,33 @@ const atVenue = (r: Costed) => (VENUE === 'futures' ? asFutures(r) : r);
 /** ...and at the other one (comparison only). */
 const atOther = (r: Costed) => (VENUE === 'futures' ? r : asFutures(r));
 
-/** Sum of Kraken Futures' hourly relative funding rates at each hour boundary in (fromT, toT], from the 1-minute samples
- *  this process has seen (falls back to the latest rate). known=false when there is no funding data for the coin. */
+const HOUR = 3_600_000;
+/** Sum of Kraken Futures' hourly relative funding rates at each hour boundary in (fromT, toT]. Each hour's rate comes
+ *  from Kraken's published history (funding_rates, kept across restarts), else from the 1-minute samples this process
+ *  has seen (hours not published yet), else the latest rate stands in and known=false. The samples only reach back to
+ *  the last restart, so standing in for older hours used to price them at today's rate without saying so. */
 export function fundingSum(asset: string, fromT: number, toT: number): { sum: number; known: boolean } {
-  const id = perpFor(asset)?.id;
-  const hist = id ? perpHistory.get(id) ?? [] : [];
-  const latest = id ? perps.get(id)?.fundingRelHourly : undefined;
-  if (!hist.length && !Number.isFinite(latest)) return { sum: 0, known: false };
-  let sum = 0;
-  for (let h = Math.floor(fromT / 3_600_000) * 3_600_000 + 3_600_000; h <= toT; h += 3_600_000) {
-    let rate = latest ?? hist.at(-1)!.funding;
-    for (let k = hist.length - 1; k >= 0; k--) if (hist[k].t <= h) { rate = hist[k].funding; break; }
-    sum += rate;
+  const perp = perpFor(asset);
+  if (!perp) return { sum: 0, known: false };
+  const first = Math.floor(fromT / HOUR) * HOUR + HOUR;
+  if (first > toT) return { sum: 0, known: true };
+  const stored = new Map<number, number>();
+  try {
+    const rows = getDb().query('SELECT t, rate FROM funding_rates WHERE symbol=? AND t>=? AND t<=?').all(perp.native, first, toT) as { t: number; rate: number }[];
+    for (const r of rows) stored.set(r.t, r.rate);
+  } catch { /* no database open (scripts, some tests): the samples below still count */ }
+  const hist = perpHistory.get(perp.id) ?? [];
+  const standIn = [perps.get(perp.id)?.fundingRelHourly, hist.at(-1)?.funding].find((x) => Number.isFinite(x)) ?? 0;
+  let sum = 0, known = true, k = 0;
+  for (let h = first; h <= toT; h += HOUR) {
+    const s = stored.get(h);
+    if (s !== undefined) { sum += s; continue; }
+    while (k < hist.length && hist[k].t <= h) k++; // samples are in time order: hist[k - 1] is the last one at or before h
+    if (k > 0 && Number.isFinite(hist[k - 1].funding)) { sum += hist[k - 1].funding; continue; }
+    sum += standIn;
+    known = false;
   }
-  return { sum, known: true };
+  return { sum, known };
 }
 
 /** The futures result of a closed shadow, as stored alongside the spot one. */

@@ -14,6 +14,8 @@
 //    reason) any coin the account already held from outside AXON.
 //  - on startup it cancels open orders it placed (client id "axon-…") and flattens coins it opened that AXON no
 //    longer holds. It never touches other orders or positions.
+//  - a start that fails for a passing reason (network down, Alpaca 5xx) is tried again, waiting 30 s and doubling up
+//    to 10 min. Bad keys (401, or 403 on a read) and a non-paper account are final: it stays off until restarted.
 import { getDb, audit, OPEN_BROKER_ROWS } from '../core/db';
 import { log, now, uid } from '../core/util';
 import { paper, paperBus } from '../trading/paper';
@@ -43,6 +45,11 @@ export const alpacaSymbolFor = (instrumentId: string): string | null => {
   const m = /^coinbase:([A-Z0-9]+)-USD$/.exec(instrumentId);
   return m ? `${m[1]}/USD` : null;
 };
+const RETRY_MS = 30_000, RETRY_MAX_MS = 10 * 60_000;
+/** Bad keys or a refused account: trying again cannot help. verify() throws status 0 for a non-paper account. A 403 on
+ *  an order is Alpaca refusing that one order, not the keys, so only a refused read counts (as in noteError). */
+const permanent = (e: unknown) => e instanceof AlpacaError && (e.status === 0 || e.status === 401 || (e.status === 403 && e.method === 'GET'));
+const waitText = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
 const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
 const num = (s: string | null | undefined) => (s === null || s === undefined || s === '' ? null : Number(s));
 const maskAcct = (n?: string) => (n ? `${n.slice(0, 2)}…${n.slice(-4)}` : '');
@@ -59,10 +66,15 @@ export class AlpacaMirror {
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickQueued = false;
   private ticks = 0;
+  private starting: Promise<void> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryWait = 0;
+  /** bumped by stop(), so a start still in flight knows it was called off */
+  private runs = 0;
 
-  constructor(private client: AlpacaClient | null, private opts: { pollMs?: number; autoPoll?: boolean } = {}) {}
+  constructor(private client: AlpacaClient | null, private opts: { pollMs?: number; autoPoll?: boolean; retryMs?: number; retryMaxMs?: number } = {}) {}
 
-  static fromEnv(env: Record<string, string | undefined> = process.env, fetcher?: FetchLike, opts?: { pollMs?: number; autoPoll?: boolean }) {
+  static fromEnv(env: Record<string, string | undefined> = process.env, fetcher?: FetchLike, opts?: { pollMs?: number; autoPoll?: boolean; retryMs?: number; retryMaxMs?: number }) {
     const cfg = alpacaConfigFromEnv(env);
     if (!cfg.ok) { const m = new AlpacaMirror(null, opts); m.state = cfg.state; m.reason = cfg.reason; return m; }
     const m = new AlpacaMirror(new AlpacaClient(cfg.keyId, cfg.secret, fetcher), opts);
@@ -75,16 +87,28 @@ export class AlpacaMirror {
   /** Verify the paper account, load crypto trading rules, clean up after a previous process, then follow AXON. */
   async start() {
     if (!this.client) return;
+    // One attempt at a time: a retry firing while another start is under way joins it instead of running twice.
+    this.starting ??= this.connect().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  private async connect() {
+    if (this.state === 'ready' || this.unsubs.length || this.timer) return; // already following AXON: never subscribe twice
+    this.clearRetry();
+    const run = this.runs;
     this.state = 'connecting';
     try {
-      this.account = await this.client.verify();
+      const account = await this.client!.verify(); // throws for anything but a paper account: nothing below runs then
+      this.account = account;
       this.accountAt = now();
-      for (const a of await this.client.cryptoAssets()) {
+      for (const a of await this.client!.cryptoAssets()) {
         this.assets.set(slashSymbol(a.symbol), { tradable: a.tradable && a.status === 'active', minQty: Number(a.min_order_size ?? 0), qtyInc: Number(a.min_trade_increment ?? 0), pxInc: Number(a.price_increment ?? 0) });
       }
       await this.recover();
+      if (run !== this.runs) return; // stopped meanwhile: bad keys found during recovery, or shut down
       this.state = 'ready';
-      this.reason = `paper account ${maskAcct(this.account.account_number)}; mirroring AXON paper decisions`;
+      this.retryWait = 0;
+      this.reason = `paper account ${maskAcct(account.account_number)}; mirroring AXON paper decisions`;
       this.unsubs.push(
         paperBus.on('order', (o: any) => this.onOrder(o)),
         paperBus.on('position', (p) => this.onPosition(p)),
@@ -95,10 +119,24 @@ export class AlpacaMirror {
       this.state = 'error';
       this.reason = (e as Error).message;
       this.noteError(e);
+      // Before, one failed start (a network blip at boot) left the mirror off until the next restart.
+      if (run === this.runs && !permanent(e)) this.retryLater();
     }
   }
 
+  /** Try a failed start again later, waiting twice as long each time up to 10 min. */
+  private retryLater() {
+    const first = this.opts.retryMs ?? RETRY_MS, max = this.opts.retryMaxMs ?? RETRY_MAX_MS;
+    this.retryWait = this.retryWait ? Math.min(this.retryWait * 2, max) : first;
+    this.reason = `${this.reason}; trying again in ${waitText(this.retryWait)}`;
+    log('info', 'alpaca', `could not connect; trying again in ${waitText(this.retryWait)}`);
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.start(); }, this.retryWait);
+  }
+  private clearRetry() { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = null; }
+
   stop() {
+    this.runs++;
+    this.clearRetry();
     for (const u of this.unsubs) u();
     this.unsubs = [];
     if (this.timer) clearInterval(this.timer);
@@ -349,7 +387,11 @@ export class AlpacaMirror {
   private async recover() {
     for (const o of await this.client!.openOrders()) if (o.client_order_id?.startsWith('axon-')) await this.client!.cancelOrder(o.id);
     for (const r of this.openRows()) { try { await this.refreshRow(r); } catch (e) { this.noteError(e); } }
-    for (const s of this.activeSymbols()) await this.reconcile(s.symbol);
+    // One coin's timeout must not abort the whole start: note it and go on; the poll's sweep reconciles it again.
+    for (const s of this.activeSymbols()) {
+      try { await this.reconcile(s.symbol); } catch (e) { this.noteError(e); }
+      if (this.state === 'error') return; // bad keys: noteError has stopped the mirror
+    }
   }
 
   // ---------- read side ----------

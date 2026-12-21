@@ -24,11 +24,15 @@ export function lastBarAge(asset: string, tf: Timeframe) {
   return b ? now() - (b.t + tfMs(tf)) : null;
 }
 
-async function fetchClosed(asset: string, tf: Timeframe, n: number): Promise<Candle[]> {
-  const end = bucketStart(tf, now()); // exclude the in-progress bucket
+/** Where closed candles come from: Coinbase by default; tests pass a stub so they never touch the network. */
+export type CandleFetcher = (asset: string, tf: Timeframe, start: number, end: number) => Promise<Candle[]>;
+const coinbaseFetcher: CandleFetcher = (asset, tf, start, end) => cbCandles(primaryId(asset).split(':')[1], CB_NATIVE_GRANULARITY[tf]!, start, end);
+
+async function fetchClosed(asset: string, tf: Timeframe, n: number, t = now(), get: CandleFetcher = coinbaseFetcher): Promise<Candle[]> {
+  const end = bucketStart(tf, t); // exclude the in-progress bucket
   barStats.fetches++;
-  const rows = await cbCandles(primaryId(asset).split(':')[1], CB_NATIVE_GRANULARITY[tf]!, end - n * tfMs(tf), end);
-  return rows.filter((c) => c.t + tfMs(tf) <= now()).map((c) => ({ ...c, complete: true }));
+  const rows = await get(asset, tf, end - n * tfMs(tf), end);
+  return rows.filter((c) => c.t + tfMs(tf) <= t).map((c) => ({ ...c, complete: true }));
 }
 
 export async function seedBars(assets = ASSET_IDS) {
@@ -66,37 +70,84 @@ export function barsToFetch(lastT: number | undefined, tf: Timeframe, t: number)
   return Math.min(300, Math.max(5, missing + 1));
 }
 
-/** On each bucket boundary (+3s for venue finalization) fetch the newly closed bar(s) and emit `close`. */
+/** Start of the newest bar that should have closed by time t. */
+const dueBarT = (tf: Timeframe, t: number) => bucketStart(tf, t) - tfMs(tf);
+
+/**
+ * One pass of the bar loop at time t (just after a minute boundary). A series is refreshed on its own timeframe's
+ * boundary, and also as a catch-up whenever the bar that should have closed by now is missing: the fetch at its close
+ * failed, or the venue had not published it yet. Before this, a 1h bar missed during an outage waited for the next
+ * hour and never got its own close event (Dec 17, 22:00 UTC: all 40 coins), so strategies that fire on a first cross
+ * lost that signal. The late bar gets its close event when the catch-up lands; route() then applies the late-signal
+ * rule (late-signal.ts). Each bar gets at most one close event, and each series at most one catch-up a minute.
+ */
+export function barRefresher(assets = ASSET_IDS, get: CandleFetcher = coinbaseFetcher) {
+  const emitted = new Map<string, number>(); // series -> newest bar given a close event
+  const tried = new Map<string, number>();   // series -> tick time of the last fetch
+  // bars already in memory (the boot seed) were never "closed" by this loop; the boot catch-up in trading-agents.ts
+  // evaluates the newest one if it is fresh, so they get no event here
+  for (const tf of BAR_TFS) for (const a of assets) {
+    const last = bars(a, tf).at(-1)?.t;
+    if (last !== undefined) emitted.set(key(a, tf), last);
+  }
+  return async function tick(t: number) {
+    const boundary = bucketStart('1m', t);
+    let ok = 0, failed = 0, skipped = 0;
+    const minute = bucketStart('1m', t);
+    const caught = new Map<Timeframe, number>();
+    for (const tf of BAR_TFS) {
+      const onBoundary = bucketStart(tf, boundary) === boundary;
+      for (const a of assets) {
+        const k = key(a, tf);
+        const lastT = bars(a, tf).at(-1)?.t;
+        if (!onBoundary) {
+          // compared by minute, not raw time: ticks land a few ms early or late, and a 59,999 ms gap must still count
+          if ((lastT ?? -Infinity) >= dueBarT(tf, t) || minute - (tried.get(k) ?? -Infinity) < 60_000) continue;
+          // every fetch so far this minute failed (1m runs first and is always due): the network is likely down, so
+          // skip catch-ups rather than spend a minute on doomed retries; they run again next minute
+          if (failed > 0 && ok === 0) { skipped++; continue; }
+        }
+        tried.set(k, minute);
+        try {
+          const fresh = await fetchClosed(a, tf, barsToFetch(lastT, tf, t), t, get);
+          ok++;
+          const merged = mergeCandles(bars(a, tf), fresh).slice(-barCap(tf));
+          store.set(k, merged);
+          // one close event per refresh for the newest closed bar: a backfill after a gap or sleep brings many
+          // bars at once, and strategies evaluate the trailing window, so earlier bars need no event
+          const newest = merged.at(-1);
+          if (newest && newest.t > (emitted.get(k) ?? -Infinity)) {
+            emitted.set(k, newest.t);
+            if (!onBoundary) caught.set(tf, (caught.get(tf) ?? 0) + 1);
+            barBus.emit('close', { asset: a, tf, bar: newest });
+          }
+        } catch (e) {
+          failed++;
+          barStats.failures++;
+          // a failed catch-up is retried next minute; only the boundary fetch is worth a warning
+          log(onBoundary ? 'warn' : 'debug', 'bars', `${a} ${tf}${onBoundary ? '' : ' catch-up'}: ${(e as Error).message}`);
+        }
+      }
+    }
+    if (caught.size) log('info', 'bars', `late bars caught up after a missed close: ${[...caught].map(([tf, n]) => `${n} x ${tf}`).join(', ')}`);
+    if (skipped) log('debug', 'bars', `${skipped} catch-up fetch(es) put off a minute: every fetch this minute failed`);
+    barStats.lastCycle = now();
+  };
+}
+
+/** Every minute (+3s for venue finalization) run one refresh pass; see barRefresher. */
 export function startBarLoop(assets = ASSET_IDS) {
   let stopped = false;
-  const tick = async () => {
+  const tick = barRefresher(assets);
+  const loop = async () => {
     while (!stopped) {
       const n = now();
       const next = bucketStart('1m', n) + 60_000 + 3_000;
       await sleep(Math.max(500, next - n));
-      const boundary = bucketStart('1m', now());
-      const due = BAR_TFS.filter((tf) => bucketStart(tf, boundary) === boundary);
-      for (const tf of due) {
-        for (const a of assets) {
-          try {
-            const prev = bars(a, tf);
-            const fresh = await fetchClosed(a, tf, barsToFetch(prev.at(-1)?.t, tf, now()));
-            const lastT = prev.at(-1)?.t ?? -Infinity;
-            const merged = mergeCandles(prev, fresh).slice(-barCap(tf));
-            store.set(key(a, tf), merged);
-            // one close event per refresh for the newest closed bar: a backfill after a gap or sleep brings many
-            // bars at once, and strategies evaluate the trailing window, so earlier bars need no event
-            const newest = merged.at(-1);
-            if (newest && newest.t > lastT) barBus.emit('close', { asset: a, tf, bar: newest });
-          } catch (e) {
-            barStats.failures++;
-            log('warn', 'bars', `${a} ${tf}: ${(e as Error).message}`);
-          }
-        }
-      }
-      barStats.lastCycle = now();
+      if (stopped) break;
+      try { await tick(now()); } catch (e) { log('error', 'bars', `refresh pass: ${(e as Error).message}`); }
     }
   };
-  void tick();
+  void loop();
   return () => { stopped = true; };
 }

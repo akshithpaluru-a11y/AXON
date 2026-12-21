@@ -106,6 +106,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE shadow_trades ADD COLUMN lock_stop REAL;
   `,
+  // 7: Kraken Futures' hourly funding rates (relative, per hour; t = hour start), so funding for past hours survives a
+  // restart instead of being guessed from the current rate (krakenfut.ts loads them, shadow.ts fundingSum reads them)
+  `
+  CREATE TABLE funding_rates (symbol TEXT NOT NULL, t INTEGER NOT NULL, rate REAL NOT NULL, PRIMARY KEY (symbol, t)) WITHOUT ROWID;
+  `,
 ];
 
 /** Non-terminal broker_orders rows. Identical text to the broker_orders_open index's WHERE, so SQLite uses that index. */
@@ -115,7 +120,7 @@ export const OPEN_BROKER_ROWS = `(status IS NULL OR status NOT IN ('filled','can
  *  shows the latest 1000 jobs at most (about 4 hours); research reads at most 30 days of 5m/15m and 120 days of 1h.
  *  Walk-forward results (~5 KB each, about 400 an hour) are kept for walkForwardDays; older ones go unless they are
  *  the latest for their strategy and coin (what promotion and the evidence cap read) or a proposal cites them. */
-export const RETENTION = { agentJobsDays: 7, walkForwardDays: 1, candleDays: { '5m': 35, '15m': 35, '1h': 125 } as Record<string, number> };
+export const RETENTION = { agentJobsDays: 7, walkForwardDays: 1, fundingDays: 180, candleDays: { '5m': 35, '15m': 35, '1h': 125 } as Record<string, number> };
 
 /** Delete expired job records, superseded walk-forward results and cached research candles. Freed pages are reused, so
  *  the file stops growing. */
@@ -136,7 +141,9 @@ export function pruneHistory(t = Date.now()) {
       ON b.kind='walkforward' AND b.strategy_id=m.strategy_id AND b.instrument IS m.instrument AND b.ts=m.mts)
     AND id NOT IN (SELECT json_extract(evidence, '$.backtestId') FROM proposals WHERE json_valid(evidence) AND json_extract(evidence, '$.backtestId') IS NOT NULL)`)
     .run(t - RETENTION.walkForwardDays * DAY).changes;
-  return { jobs, candles, backtests };
+  // hourly funding is only read over a position's or shadow trade's life, so half a year is plenty
+  const funding = d.query('DELETE FROM funding_rates WHERE t < ?').run(t - RETENTION.fundingDays * DAY).changes;
+  return { jobs, candles, backtests, funding };
 }
 
 export type DB = Database;

@@ -18,7 +18,7 @@ import { startKraken, krakenStats, KRAKEN_BOOK_ASSETS } from './adapters/kraken'
 import { startBinanceUS } from './adapters/binanceus';
 import { startKrakenFutures, perps } from './adapters/krakenfut';
 import { startMacro, macro } from './adapters/macro';
-import { seedBars, startBarLoop, deepenHourly, bars } from './analytics/bars';
+import { seedBars, startBarLoop, deepenHourly, bars, BAR_TFS } from './analytics/bars';
 import { forgetBreadth } from './trading/market-gate';
 import { seedMinuteStores, reconcileMinutes } from './market/candles';
 import { startHeatmapRecorder } from './market/flow';
@@ -63,7 +63,7 @@ const CHECKS: [string, string][] = [
   ['binanceus', 'Binance.US WebSocket (trades, ticker)'],
   ['krakenfut', 'Kraken Futures (funding, OI, liquidations)'],
   ['macro', 'CoinGecko global + Fear & Greed'],
-  ['bars', 'Official closed bars (1m/5m/15m/1h x 16 assets)'],
+  ['bars', `Official closed bars (${BAR_TFS.join('/')} x ${ASSET_IDS.length} coins)`],
   ['minutes', 'Live 1m candle stores seeded'],
   ['features', 'Features + regime classification'],
   ['news', 'News feeds (RSS)'],
@@ -148,7 +148,10 @@ async function main() {
       const n = await seedBars();
       startBarLoop();
       void deepenHourly().then(forgetBreadth); // the market filter's 50-day average, from memory (bars.ts)
-      return [n >= 60 ? 'ok' : n > 0 ? 'warn' : 'fail', `${n}/64 series loaded (${bars('BTC', '5m').length} BTC 5m bars)`];
+      // every coin x timeframe must load; the old "n >= 60 of 64" dated from 16 coins and passed with 100 of 160 missing
+      const want = ASSET_IDS.length * BAR_TFS.length;
+      const hourly = ASSET_IDS.filter((a) => bars(a, '1h').length > 0).length;
+      return [n === want ? 'ok' : n > 0 ? 'warn' : 'fail', `${n}/${want} series (${hourly}/${ASSET_IDS.length} coins with 1h)`];
     }),
   ]);
 
@@ -223,7 +226,7 @@ async function main() {
   startPowerWatch(); // the Mac's battery: top bar badge and a log warning when it runs low
   // Bounded growth for pure logs and caches (agent job records, research candle cache); see RETENTION in core/db.
   const prune = () => {
-    try { const r = pruneHistory(); if (r.jobs || r.candles || r.backtests) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles, ${r.backtests} old walk-forwards`); }
+    try { const r = pruneHistory(); if (r.jobs || r.candles || r.backtests || r.funding) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles, ${r.backtests} old walk-forwards, ${r.funding} old funding rates`); }
     catch (e) { log('warn', 'db', `retention: ${(e as Error).message}`); }
   };
   prune();

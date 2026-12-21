@@ -24,10 +24,19 @@ describe('pruneHistory', () => {
       ins.run('coinbase:BTC-USD', tf, t - days * DAY - 1000);
     }
     ins.run('coinbase:BTC-USD', '1d', t - 900 * DAY); // a timeframe with no retention rule is left alone
-    expect(pruneHistory(t)).toEqual({ jobs: 2, candles: 2, backtests: 0 });
+    expect(pruneHistory(t)).toEqual({ jobs: 2, candles: 2, backtests: 0, funding: 0 });
     expect((d.query('SELECT id FROM agent_jobs ORDER BY id').all() as { id: string }[]).map((r) => r.id)).toEqual(['j1', 'j4']);
     expect((d.query('SELECT COUNT(*) AS n FROM candles_cache').get() as { n: number }).n).toBe(3);
-    expect(pruneHistory(t)).toEqual({ jobs: 0, candles: 0, backtests: 0 });
+    expect(pruneHistory(t)).toEqual({ jobs: 0, candles: 0, backtests: 0, funding: 0 });
+  });
+  test('hourly funding rates older than the window go, newer ones stay', () => {
+    const d = getDb();
+    const t = 1_800_000_000_000, edge = t - RETENTION.fundingDays * DAY;
+    const ins = d.query('INSERT INTO funding_rates (symbol, t, rate) VALUES (?,?,?)');
+    ins.run('PF_XBTUSD', edge - 3_600_000, 1e-5); ins.run('PF_XBTUSD', edge + 3_600_000, 2e-5); ins.run('PF_ETHUSD', t, 3e-5);
+    expect(pruneHistory(t).funding).toBe(1);
+    expect((d.query('SELECT COUNT(*) AS n FROM funding_rates').get() as { n: number }).n).toBe(2);
+    d.exec('DELETE FROM funding_rates');
   });
   test('old walk-forwards go, except the latest per strategy and coin and any a proposal cites', () => {
     const d = getDb();

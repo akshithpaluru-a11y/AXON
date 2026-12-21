@@ -11,7 +11,8 @@
 //  - an order joins the back of the displayed queue at its price; same-price trades against our side first consume
 //    that queue, and only the overflow fills us. Cancellations ahead of us are NOT credited (we cannot see them);
 //  - a trade through our price (below a buy / above a sell) fills the remainder at our price;
-//  - if the displayed book crosses our price (best ask <= our bid), we fill at our price up to the crossing size;
+//  - if the displayed book crosses our price (best ask <= our bid), we fill at our price up to the crossing size,
+//    counting each displayed size once: only size added since the last sweep fills us again;
 //  - trades with unknown aggressor side never consume queue; if our price level was not visible when we joined,
 //    only trade-throughs and crosses fill us.
 // Shorts (paper only): a short entry sells first and a buy closes it. Cash rises by the sale proceeds at entry and
@@ -91,6 +92,9 @@ export interface WorkingOrder {
   expiresAt: number | null;
   positionId?: string;
   req?: EntryRequest;
+  /** Crossing size (displayed opposite-side size at or through our price) already filled against. The sweep runs
+   *  every 250 ms, so without this an unchanged book fills the same displayed size again on every pass. */
+  crossTaken?: number;
 }
 
 export const paperBus = new Bus<{ order: any; fill: any; position: Position; risk: { decision: RiskDecision; intent: OrderIntent } }>();
@@ -351,7 +355,12 @@ class PaperEngine {
       if (!b?.valid || now() - b.ts > this.policy.maxQuoteAgeMs) continue;
       const opp = w.side === 'buy' ? b.asks : b.bids;
       const crossing = opp.filter((l) => (w.side === 'buy' ? l.p <= w.price : l.p >= w.price)).reduce((a, l) => a + l.s, 0);
-      if (crossing > 0) this.passiveFill(w, Math.min(w.qty - w.filled, crossing), now(), `displayed book crossed ${w.price}`);
+      if (crossing <= 0) { w.crossTaken = 0; continue; } // the cross is gone: size that crosses again later is new
+      // Only size added since the last sweep can fill us: the part already taken is still on display, not new.
+      // (Dec 16: an unchanged book filled a FARTCOIN entry 6118.77 four times in about a second.)
+      const fresh = crossing - Math.min(w.crossTaken ?? 0, crossing);
+      w.crossTaken = crossing;
+      if (fresh > 1e-12) this.passiveFill(w, Math.min(w.qty - w.filled, fresh), now(), `displayed book crossed ${w.price}`);
     }
   }
 
@@ -534,7 +543,7 @@ class PaperEngine {
     const cancelled = on ? [...this.working.values()].filter((w) => w.kind === 'entry') : [];
     for (const w of cancelled) this.cancelWorking(w, 'kill switch', true);
     audit(actor, on ? 'kill_switch_on' : 'kill_switch_off', { openPositions: this.positions.size, cancelledEntries: cancelled.length });
-    hub.pushIntel({ type: 'risk', severity: 'critical', title: on ? 'KILL SWITCH ENGAGED — new orders blocked' : 'Kill switch released',
+    hub.pushIntel({ type: 'risk', severity: 'critical', title: on ? 'KILL SWITCH ON: new orders blocked' : 'Kill switch released',
       body: on ? `${cancelled.length} resting entry order(s) cancelled; ${this.positions.size} open paper position(s) remain; flatten separately if desired.` : undefined, assets: [], source: actor, kind: 'observed' });
   }
 

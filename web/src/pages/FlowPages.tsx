@@ -181,7 +181,7 @@ export function DerivPage() {
     <div className="grid" style={{ gridTemplateColumns: '1.3fr 1fr', gridTemplateRows: '1fr 1fr', height: '100%', padding: 6 }}>
       <Card title={`Perpetuals — ${data?.venue ?? ''}`} style={{ gridRow: 'span 2' }} bodyStyle={{ padding: 0 }}>
         <table className="t">
-          <thead><tr><th>Contract</th><th className="r">Mark</th><th className="r">Index</th><th className="r">Basis</th><th className="r">Fund 1h</th><th className="r">Ann.</th><th className="r">Pred.</th><th className="r">OI</th><th className="r">OI USD</th><th className="r">Age</th></tr></thead>
+          <thead><tr><th>Contract</th><th className="r">Mark</th><th className="r">Index</th><th className="r">Basis</th><th className="r">Fund 1h</th><th className="r">Ann.</th><th className="r">Pred.</th><th className="r">OI</th><th className="r">OI USD</th><th className="r" title="Time since the last trade on this contract">Last trade</th></tr></thead>
           <tbody>
             {data?.perps.map((x: any) => (
               <tr key={x.symbol} className={x.symbol === symb ? 'sel' : ''} onClick={() => { setSym(x.symbol); select(`coinbase:${x.asset}-USD`); }} style={{ cursor: 'pointer' }}>
@@ -190,7 +190,7 @@ export function DerivPage() {
                 <td className={`r ${cls(x.fundingRelHourly)}`}>{pct(x.fundingRelHourly, 4)}</td>
                 <td className={`r ${cls(x.fundingRelHourly)}`}>{pct(x.fundingRelHourly * 24 * 365, 1)}</td>
                 <td className="r dim">{pct(x.fundingRelHourlyPred, 4)}</td>
-                <td className="r">{qty(x.openInterest)}</td><td className="r">{usd(x.oiUsd)}</td><td className="r dim">{ago(x.ts)}</td>
+                <td className="r">{qty(x.openInterest)}</td><td className="r">{usd(x.oiUsd)}</td><td className="r dim">{ago(x.lastTradeTs ?? x.ts)}</td>
               </tr>
             ))}
           </tbody>

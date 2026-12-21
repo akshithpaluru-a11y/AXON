@@ -25,7 +25,7 @@ const nyDate = (ms: number) => new Date(ms).toLocaleDateString('en-CA', { timeZo
 const money = (x: number | null | undefined) => (ok(x) ? `${x >= 0 ? '+' : '-'}${usd(Math.abs(x))}` : '—');
 
 /** One plain label for where a name stands: queued, held, or what the rule says. */
-function stand(r: any, watch: boolean): { label: string; tag: string; group: number; say: string } {
+function stand(r: any, watch: boolean, paused = false): { label: string; tag: string; group: number; say: string } {
   if (watch && r.want === 'hold') return { label: 'rule: hold', tag: 'held', group: 1,
     say: 'Closed above its 200-day average, so the rule would hold it. This copy has no broker keys and sends no orders.' };
   if (r.pending) return { label: `${r.pending.side} ${r.pending.qty} queued`, tag: r.pending.side === 'buy' ? 'q-buy' : 'q-sell', group: 0,
@@ -35,6 +35,7 @@ function stand(r: any, watch: boolean): { label: string; tag: string; group: num
     : { label: 'holding', tag: 'held', group: 0, say: `Held since ${nyDate(r.held.since)} and still above its 200-day average.` };
   if (r.want === 'hold') return r.tooPricey
     ? { label: 'over slot', tag: 'warn', group: 1, say: `Above its 200-day average, but one share costs more than its ${usd(r.usd, 0)} slot, so it is skipped.` }
+    : paused ? { label: 'paused', tag: 'warn', group: 1, say: 'Above its 200-day average, but the kill switch is on, so buys are paused. Sells still run.' }
     : { label: 'above avg', tag: 'warn', group: 1, say: 'Above its 200-day average but not bought. The runner may be resting after a refused order.' };
   if (r.want === 'out') return { label: 'out', tag: 'out', group: 2, say: 'Below its 200-day average. The rule stays out until it closes back above.' };
   return { label: 'no data', tag: 'out', group: 2, say: 'Not enough daily closes yet.' };
@@ -51,7 +52,7 @@ export function StocksPage() {
   const [range, setRange] = useState<string>(() => localStorage.getItem('axon.stk.range') ?? '1Y');
 
   const rows: any[] = useMemo(() => {
-    const xs = (t?.symbols ?? []).map((r: any) => ({ ...r, st: stand(r, t?.state === 'watching') }));
+    const xs = (t?.symbols ?? []).map((r: any) => ({ ...r, st: stand(r, t?.state === 'watching', !!t?.buysPaused) }));
     return xs.sort((a: any, b: any) => a.st.group - b.st.group || (b.signal?.gap ?? -9) - (a.signal?.gap ?? -9));
   }, [t]);
   const sym = pick && rows.some((r) => r.symbol === pick) ? pick : rows[0]?.symbol ?? 'SPY';
@@ -83,6 +84,7 @@ export function StocksPage() {
           <div className="sp">
             <span className="dim2 ell">hold while the daily close is above the 200-day average, sell when it closes below · fills at the next open</span>
             <span className="b paper">{watch ? 'SIGNALS ONLY' : 'PAPER'}</span>
+            {t.buysPaused && <span className="b error" title={t.reason}>BUYS PAUSED</span>}
             <span className={`b ${t.state === 'ready' || watch ? 'live' : t.state === 'error' ? 'error' : 'connecting'}`} title={t.reason}>{t.state}</span>
           </div>
         </div>
