@@ -240,7 +240,7 @@ get('/bot/today', (_r, _p, url) => {
     setups: setupsSince(since, price),
     recent: recentRate(live, coins, bars, 30, tz),
     longRun: longRunRate(live),
-    market: (() => { const b = marketBreadth(t, ASSET_IDS, bars); return { open: b.open, above50: b.above50, coins: b.n, up: b.up, barT: b.barT, needs: MARKET_GATE.minAbove50, reason: b.reason }; })(),
+    market: (() => { const b = marketBreadth(t, ASSET_IDS, bars); return { open: b.open, above50: b.above50, coins: b.n, up: b.up, barT: b.barT, needs: MARKET_GATE.minAbove50, reason: b.reason, asOf: b.asOf ?? null }; })(),
     // the gate's scorecard; riskPct and equity let the page put R in dollars at today's bet size
     gate: (() => { const g = gateRecord(price); return g ? { ...g, riskPct: paper.policy?.riskPerTradePct ?? null, equity: paper.equity().equity } : null; })(),
   };

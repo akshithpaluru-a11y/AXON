@@ -298,7 +298,7 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   const expiresAt = sig.barTime + tfMs(tf as any) + paper.policy.signalTtlMs;
   const breadth = marketBreadth(now(), ASSET_IDS, bars);
   const gate = gateEntry(sig.direction, breadth);
-  const market = { above50: breadth.above50, coins: breadth.n, open: breadth.open, barT: breadth.barT };
+  const market = { above50: breadth.above50, coins: breadth.n, open: breadth.open, barT: breadth.barT, ...(breadth.asOf != null ? { asOf: breadth.asOf } : {}) };
   const base = { instrument, strategy: `${s.id}@${s.version}`, direction: sig.direction, score: scored.score, evidence: { signal: sig, scoring: SCORING_VERSION, market }, expiresAt, regime };
   // The market breadth gate goes first, so every signal it holds back is tagged with it: the shadow record and the
   // auto-retire rule keep those apart from the trades the strategy really takes (shadow.ts).

@@ -1,10 +1,11 @@
 // The market breadth gate (market-gate.ts): strategies open new longs only while at least 30% of the coins close above
 // their 50-day average, measured on the long history topped up with the bars in memory. When breadth can't be measured
-// the gate stays open. Signals it holds back are tagged, and they don't count toward retiring a strategy.
+// the last full reading stands in for up to 6 hours, then the gate opens. Signals it holds back are tagged, and they
+// don't count toward retiring a strategy.
 import { beforeAll, describe, expect, test } from 'bun:test';
 import type { Candle } from '../shared/types';
-import { measureBreadth, marketBreadth, forgetBreadth, gateEntry, MARKET_GATE } from '../server/trading/market-gate';
-import { openDb, getDb, j } from '../server/core/db';
+import { measureBreadth, marketBreadth, forgetBreadth, gateEntry, noMemory, resetBreadthMemory, MARKET_GATE, type Breadth, type BreadthMemory } from '../server/trading/market-gate';
+import { openDb, getDb, getSetting, j } from '../server/core/db';
 import { classifyCandidate, demotionStatus, DEMOTION_RULES, gateRecord } from '../server/trading/shadow';
 import { VENUE } from '../server/trading/exec-config';
 import { HOURLY_DEPTH, barCap } from '../server/analytics/bars';
@@ -118,10 +119,10 @@ describe('measuring breadth', () => {
     let deepened = false;
     const live = (a: string) => (deepened ? deep.get(a)! : deep.get(a)!.slice(-300)); // 300 at boot, deepened later
     const t = END + 3 * H + 5_000;
-    expect(marketBreadth(t, cs, live, () => []).above50).toBeNull();
+    expect(marketBreadth(t, cs, live, () => [], noMemory).above50).toBeNull();
     deepened = true;
-    expect(marketBreadth(t + 60_000, cs, live, () => []).above50).toBeNull(); // still cached a minute later
-    const b = marketBreadth(t + 5 * 60_000, cs, live, () => []);
+    expect(marketBreadth(t + 60_000, cs, live, () => [], noMemory).above50).toBeNull(); // still cached a minute later
+    const b = marketBreadth(t + 5 * 60_000, cs, live, () => [], noMemory);
     expect(b.above50).toBe(0);
     expect(b.open).toBe(false);
   });
@@ -133,11 +134,83 @@ describe('measuring breadth', () => {
     const live = (a: string) => (deepened ? deep.get(a)! : deep.get(a)!.slice(-300));
     const t = END + 3 * H + 7_000;
     forgetBreadth(); // the test above left this hour's result cached
-    expect(marketBreadth(t, cs, live, () => []).above50).toBeNull();
+    expect(marketBreadth(t, cs, live, () => [], noMemory).above50).toBeNull();
     deepened = true;
-    expect(marketBreadth(t + 30_000, cs, live, () => []).above50).toBeNull(); // without the reset: still cached
+    expect(marketBreadth(t + 30_000, cs, live, () => [], noMemory).above50).toBeNull(); // without the reset: still cached
     forgetBreadth();
-    expect(marketBreadth(t + 30_000, cs, live, () => []).open).toBe(false);
+    expect(marketBreadth(t + 30_000, cs, live, () => [], noMemory).open).toBe(false);
+  });
+});
+
+describe('after a restart, the last full reading stands in (Dec 21)', () => {
+  const memory = (): BreadthMemory & { v: Breadth | null } => { const o = { v: null as Breadth | null, get: () => o.v, set: (b: Breadth) => { o.v = b; } }; return o; };
+  const none = () => [] as Candle[];
+  const falling = market(12, 0); // every coin below its average: buys paused
+
+  test('a long signal in the minute after a restart is still held back', () => {
+    const mem = memory();
+    forgetBreadth();
+    const before = marketBreadth(END + H + 5_000, falling.coins, falling.live, falling.load, mem);
+    expect(before.open).toBe(false);
+    expect(mem.v?.above50).toBe(0);
+    forgetBreadth(); // restart: nothing cached, hourly bars not loaded yet
+    const b = marketBreadth(END + 2 * H + 5_000, falling.coins, none, none, mem);
+    expect(b.open).toBe(false);
+    expect(b.above50).toBe(0);
+    expect(b.asOf).toBe(END);
+    expect(b.reason).toContain('last full reading');
+    expect(b.reason).toContain('only 0 of 12 coins have 50 days of hourly bars');
+    expect(b.reason).toMatch(/^0% of 12 coins above their 50-day average \(needs 30%\)/); // the BOT page's short form still reads it
+    expect(gateEntry('long', b).ok).toBe(false);
+    expect(gateEntry('short', b).ok).toBe(true);
+  });
+  test('the stand-in is measured again after 5 minutes, and a real reading replaces it', () => {
+    const mem = memory();
+    forgetBreadth();
+    marketBreadth(END + H + 5_000, falling.coins, falling.live, falling.load, mem);
+    forgetBreadth();
+    let loaded = false;
+    const rising = market(12, 12);
+    const load = (a: string, tf: string, from: number) => (loaded ? rising.load(a, tf, from) : []);
+    const t = END + H + 30_000; // same hour, bars not loaded yet
+    expect(marketBreadth(t, rising.coins, none, load, mem).asOf).toBe(END);
+    loaded = true;
+    expect(marketBreadth(t + 60_000, rising.coins, none, load, mem).asOf).toBe(END); // cached a minute later
+    const b = marketBreadth(t + 5 * 60_000, rising.coins, none, load, mem);
+    expect(b.asOf).toBeUndefined();
+    expect(b.open).toBe(true);
+    expect(b.above50).toBe(1);
+  });
+  test(`after ${MARKET_GATE.lastKnownMs / H} hours without a reading the gate opens, as before`, () => {
+    const mem = memory();
+    forgetBreadth();
+    marketBreadth(END + H + 5_000, falling.coins, falling.live, falling.load, mem);
+    forgetBreadth();
+    const t = END + H + MARKET_GATE.lastKnownMs + H + 5_000;
+    const b = marketBreadth(t, falling.coins, none, none, mem);
+    expect(b.above50).toBeNull();
+    expect(b.open).toBe(true);
+  });
+  test('a stored reading is judged against the threshold in force now, not the one it was taken under', () => {
+    const mem = memory();
+    mem.v = { barT: END, above50: 0.25, n: 12, up: [], open: true, reason: 'taken when 20% was needed' };
+    forgetBreadth();
+    const b = marketBreadth(END + 2 * H + 5_000, falling.coins, none, none, mem);
+    expect(b.asOf).toBe(END);
+    expect(MARKET_GATE.minAbove50).toBeGreaterThan(0.25);
+    expect(b.open).toBe(false);
+  });
+  test('the reading is kept in the settings table, so a restart does not lose it', () => {
+    openDb(':memory:');
+    resetBreadthMemory();
+    forgetBreadth();
+    marketBreadth(END + H + 5_000, falling.coins, falling.live, falling.load);
+    expect(getSetting<Breadth | null>('market_breadth_last', null)?.above50).toBe(0);
+    resetBreadthMemory(); // the new process has only the table
+    forgetBreadth();
+    expect(marketBreadth(END + 2 * H + 5_000, falling.coins, none, none).open).toBe(false);
+    resetBreadthMemory();
+    forgetBreadth();
   });
 });
 
