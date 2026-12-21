@@ -157,7 +157,7 @@ export function BotPage() {
             </tr>))}</tbody>
         </table>
         <div className="note" style={{ padding: '4px 8px' }}>
-          After every closed trade the strategy adapts. <b className="amb">Bet size</b> moves every trade: 25% smaller after a loss, 25% bigger after a win, never above the normal size or below 25%. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.lossCapPct ?? d.review.rules.maxLossPct, 1, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.
+          After every closed trade the strategy adapts. <b className="amb">Bet size</b> moves every trade: 25% smaller after a loss, 25% bigger after a win, never above the normal size or below 25%. <b className="dn">Retire</b> if: all-time loss over {pct(d.review.lossCapPct ?? d.review.rules.maxLossPct, 1, false)} of starting cash, or {d.review.rules.maxConsecLosses} losses in a row, or after {d.review.rules.minTrades}+ trades a negative average with profit factor under {d.review.rules.maxProfitFactor}.{d.review.rules.robust ? <> A strategy whose year-long test is solid skips the losing-streak rule and is judged after {d.review.rules.robust.minTrades}+ trades with profit factor under {d.review.rules.robust.maxProfitFactor}, because 4 losses in 5 is normal for a strategy that wins big but rarely. Only you can switch a strategy back on once the review or you retired it.</> : null}
           Otherwise it runs a fresh walk-forward on that coin; <b className="blue">Improve</b> only if new parameters clear the bar out of sample ({d.review.rules.oosMinTrades}+ trades, positive expectancy, PF over {d.review.rules.oosMinPf}). One trade alone never changes a strategy: that would be fitting to noise.
         </div>
       </div>
@@ -205,7 +205,8 @@ function DeepPanel() {
   const halfCell = (h: any) => <td className="r">{h ? <><b className={cls(h.avgR)}>{R_(h.avgR)}</b><span className="dim2"> · {h.n}</span></> : <span className="dim2">—</span>}</td>;
   const next = (x: any) => {
     if (x.stage === 'paper') return x.demote ? <span className="dn">retiring</span> : <span className="dim2">live</span>;
-    if (x.path === 'blocked') return <span className="dim2">kept out</span>;
+    if (x.path === 'blocked') return <span className="dim2" title={x.why}>kept out</span>;
+    if (x.path === 'pending') return <span className="dim2" title={x.why}>re-checking history</span>;
     if (x.path === 'fast') return x.ready ? <Badge s="ok">{'promoting'}</Badge> : <span className="dim" title={x.why}>held back by shadow</span>;
     return <span className="dim2">needs shadow record</span>;
   };

@@ -10,7 +10,9 @@ import { historyAvailable } from './history';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const LOG = join(ROOT, 'data', 'deep-refresh.log');
-export const DEEP_REFRESH = { fullEveryMs: 24 * 3600_000, retryAfterMs: 30 * 60_000 };
+// maxRunMs: a full refresh takes 2-3 minutes; a child still running after this is stuck (fetch-history has no request
+// timeout), and while it runs nothing else is re-checked, so a strategy whose parameters changed would wait forever
+export const DEEP_REFRESH = { fullEveryMs: 24 * 3600_000, retryAfterMs: 30 * 60_000, maxRunMs: 45 * 60_000 };
 let running: Subprocess | null = null;
 let lastStart = 0;
 
@@ -39,7 +41,15 @@ export function maybeRefreshDeep(strategies: Strat[], t = now()): string {
   appendFileSync(LOG, `\n=== ${new Date(t).toISOString()} ${what}\n`);
   running = Bun.spawn(['nice', '-n', '15', 'sh', '-c', `${cmd} >> "${LOG}" 2>&1`], { cwd: ROOT, stdout: 'ignore', stderr: 'ignore' });
   log('info', 'research', `long-history evidence: ${what}`);
+  const child = running;
+  const watchdog = setTimeout(() => {
+    log('warn', 'research', `long-history evidence: ${what} still running after ${DEEP_REFRESH.maxRunMs / 60_000} min; stopping it`);
+    // the shell's children (the bun scripts) first, so none is left writing history.db after the shell is gone
+    Bun.spawnSync(['pkill', '-TERM', '-P', String(child.pid)], { stdout: 'ignore', stderr: 'ignore' });
+    child.kill('SIGTERM');
+  }, DEEP_REFRESH.maxRunMs);
   void running.exited.then((code) => {
+    clearTimeout(watchdog);
     running = null;
     log(code === 0 ? 'info' : 'warn', 'research', `long-history evidence ${code === 0 ? 'refreshed' : `refresh failed (exit ${code}); see data/deep-refresh.log`}`);
   });

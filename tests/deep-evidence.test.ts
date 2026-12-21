@@ -102,14 +102,21 @@ let n = 0;
 const shadow = (strategy: string, ret: number, k: number) => {
   for (let i = 0; i < k; i++) getDb().query("INSERT INTO shadow_trades (id, ts, strategy_id, status, ret, ret_fut) VALUES (?,?,?,'closed',?,?)").run(`d${n++}`, Date.now() - 3600_000, strategy, ret, ret);
 };
-const at = (id: string, stage: string, params: Record<string, number> = { a: 1 }) => ({ id, stage, approved_at: Date.now() - 7 * 86_400_000, params });
+const at = (id: string, stage: string, params: Record<string, number> = { a: 1 }, approved_by = 'A08-research (promotion, auto-apply on)') =>
+  ({ id, stage, approved_at: Date.now() - 7 * 86_400_000, params, approved_by });
+const walkForwardWins = (strategy: string) => {
+  const bt = getDb().query("INSERT INTO backtests (id, ts, strategy_id, instrument, kind, result) VALUES (?,?,?,?,?,?)");
+  for (const inst of ['a', 'b', 'c']) bt.run(`bt-${strategy}-${inst}`, Date.now(), strategy, inst, 'walkforward', JSON.stringify({ oos: { trades: 20, grossProfit: 300, grossLoss: 200 } }));
+};
 
 describe('the verdict in the rules', () => {
   beforeAll(() => {
     openDb(':memory:');
-    setDeepEvidenceOverride(file([deep('good', 'robust'), deep('goodbutlosing', 'robust'), deep('bad', 'negative'), deep('badbutwinning', 'negative'), deep('mixed', 'mixed')]));
+    setDeepEvidenceOverride(file([deep('good', 'robust'), deep('goodbutlosing', 'robust'), deep('bad', 'negative'), deep('badbutwinning', 'negative'), deep('mixed', 'mixed'),
+      deep('comeback', 'robust')]));
     shadow('goodbutlosing', -0.004, DEEP_RULES_USE.vetoShadowTrades);
     shadow('badbutwinning', 0.006, PROMOTION_RULES.minTrades);
+    walkForwardWins('badbutwinning');
   });
   afterAll(() => setDeepEvidenceOverride(undefined));
 
@@ -134,10 +141,38 @@ describe('the verdict in the rules', () => {
     expect(bw.demote).toBe(false);
     expect(g.demote).toBe(false);
   });
-  test('a result for other parameters is ignored until it is re-run', () => {
+  test('a result for other parameters is ignored until it is re-run, and nothing goes live meanwhile', () => {
     const [p] = promotionStatus([at('good', 'research', { a: 2 })]);
-    expect(p.path).toBe('standard');
+    expect(p.path).toBe('pending');
+    expect(p.ready).toBe(false);
     expect(p.deep).toBeNull();
+  });
+  test('a strategy whose history loses waits for the re-check after research re-tunes it (Dec 11-16)', () => {
+    // a winning shadow record and walk-forward would pass the standard bar on their own
+    expect(promotionStatus([at('badbutwinning', 'research')])[0].path).toBe('blocked');
+    const [p] = promotionStatus([at('badbutwinning', 'research', { a: 2 })]);
+    expect(p.path).toBe('pending');
+    expect(p.ready).toBe(false);
+    expect(p.why).toContain('re-check');
+  });
+  test('a strategy the year-long test has never measured still has the standard track', () => {
+    const [p] = promotionStatus([at('unmeasured', 'research')]);
+    expect(p.path).toBe('standard');
+  });
+  test('what you or the trade review switched off stays off, even with a robust history', () => {
+    const [r, o] = promotionStatus([at('good', 'retired', { a: 1 }, 'review-v1'), at('good', 'research', { a: 1 }, 'operator')]);
+    for (const x of [r, o]) { expect(x.path).toBe('blocked'); expect(x.ready).toBe(false); expect(x.why).toContain('only you'); }
+    expect(r.why).toContain('trade review');
+  });
+  test('a robust strategy A08 retired needs fresh winning shadow trades to come back', () => {
+    const [before] = promotionStatus([at('comeback', 'retired', { a: 1 }, 'A08-research (shadow record loses)')]);
+    expect(before.path).toBe('fast');
+    expect(before.ready).toBe(false);
+    expect(before.why).toContain('new shadow trades');
+    shadow('comeback', 0.006, DEEP_RULES_USE.vetoShadowTrades);
+    expect(promotionStatus([at('comeback', 'retired', { a: 1 }, 'A08-research (shadow record loses)')])[0].ready).toBe(true);
+    // a research-stage robust strategy needs no shadow record
+    expect(promotionStatus([at('good', 'research')])[0].ready).toBe(true);
   });
   test('bet size: robust is never capped, negative is', () => {
     expect(evidenceSizeCap('good@1.0.0').cap).toBe(1);

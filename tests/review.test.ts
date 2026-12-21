@@ -1,8 +1,9 @@
 // Per-trade strategy review (review-v1): retire rules, audit trail, startup check, and operator reactivation.
-import { beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { openDb, getDb } from '../server/core/db';
 import { seedStrategies, listStrategies, setStrategyStage } from '../server/trading/research';
 import { scoreRecord, reviewTrade, reviews, startupCheck, REVIEW_RULES } from '../server/trading/review';
+import { setDeepEvidenceOverride, DEEP_RULES, type DeepFile, type DeepResult } from '../server/trading/deep-evidence';
 
 const T0 = Date.UTC(2026, 10, 1);
 let n = 0;
@@ -109,4 +110,63 @@ describe('startup check and reactivation', () => {
     setStrategyStage(TP, 'paper', 'operator');
     expect(scoreRecord(TP, V).retire).toBe(true);
   });
+});
+
+describe('a strategy whose year-long test is robust', () => {
+  const params = () => listStrategies().find((s) => s.id === TP)!.params;
+  const st = (n: number, avgR: number) => ({ n, avgR, pf: 1.3, win: 0.37, sumR: n * avgR });
+  beforeEach(() => {
+    const r: DeepResult = { id: TP, tf: '1h', params: params(), coins: 40, from: 0, to: 1, mid: 0.5, all: st(2000, 0.15), halves: [st(1000, 0.15), st(1000, 0.14)],
+      control: [st(2000, 0), st(2000, 0)], edge: [0.15, 0.14], positiveCoins: 30, byCoin: {}, exits: {}, verdict: 'robust', reason: 'robust test', secs: 1 };
+    setDeepEvidenceOverride({ ts: Date.now(), venue: 'futures', costs: {}, rules: DEEP_RULES, results: { [TP]: r } } as DeepFile);
+  });
+  afterEach(() => setDeepEvidenceOverride(undefined));
+
+  test('a losing streak or a weak 5-trade sample is normal bad luck for it, so it keeps trading', () => {
+    for (let i = 0; i < REVIEW_RULES.maxConsecLosses; i++) closed(S, -10);
+    expect(scoreRecord(TP, V, Infinity, params()).retire).toBe(false);
+    for (const p of [-50, 10, -50, -50]) closed(S, p);
+    const r = scoreRecord(TP, V, Infinity, params());
+    expect(r.retire).toBe(false);
+    expect(r.robust).toBe(true);
+    expect(r.minTrades).toBe(REVIEW_RULES.robust.minTrades);
+  });
+  test(`${REVIEW_RULES.robust.minTrades} trades that clearly lose retire it`, () => {
+    for (let i = 0; i < REVIEW_RULES.robust.minTrades; i++) closed(S, i % 5 === 0 ? 10 : -10);
+    const r = scoreRecord(TP, V, Infinity, params());
+    expect(r.retire).toBe(true);
+    expect(r.reasons.join(' ')).toContain(`${REVIEW_RULES.robust.minTrades} trades`);
+  });
+  test('the all-time loss cap still retires it', () => {
+    closed(S, -2500);
+    expect(scoreRecord(TP, V, Infinity, params()).retire).toBe(true);
+  });
+  test('without the live parameters, or for other ones, the short-sample rules apply', () => {
+    for (let i = 0; i < REVIEW_RULES.maxConsecLosses; i++) closed(S, -10);
+    expect(scoreRecord(TP, V).retire).toBe(true);
+    expect(scoreRecord(TP, V, Infinity, { ...params(), extra: 1 }).retire).toBe(true);
+  });
+  test('the per-trade review and the startup check use these rules', async () => {
+    let last = '';
+    for (let i = 0; i < REVIEW_RULES.maxConsecLosses; i++) last = closed(S, -10);
+    const rv = await reviewTrade(last, { research: false });
+    expect(rv?.verdict).toBe('keep');
+    expect(rv?.reasons[0]).toContain('a year of history says it works');
+    expect(startupCheck()).toEqual([]);
+    expect(stage(TP)).toBe('paper');
+  });
+});
+
+test('a trade opened before new parameters is judged on the version that trades now (Dec 20)', async () => {
+  getDb().run('DELETE FROM positions'); getDb().run('DELETE FROM audit_log');
+  getDb().run(`UPDATE strategies SET stage='paper', approved_modes='["paper"]'`);
+  for (let i = 0; i < 4; i++) closed(S, -10);
+  getDb().run(`UPDATE strategies SET version='1.0.1' WHERE id='${TP}'`);
+  try {
+    const last = closed(S, -10); // still tagged 1.0.0: it opened before the new version
+    const rv = await reviewTrade(last, { research: false });
+    expect(rv?.verdict).toBe('keep');
+    expect(rv?.version).toBe('1.0.1');
+    expect(stage(TP)).toBe('paper');
+  } finally { getDb().run(`UPDATE strategies SET version='${V}' WHERE id='${TP}'`); }
 });

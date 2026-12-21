@@ -5,7 +5,7 @@
 //   2. does each blocking rule (regime filter, score bar, each risk check) save money or cost it.
 // Like the backtester, a strategy holds at most one shadow per instrument at a time, so overlapping signals on
 // consecutive bars do not inflate the counts.
-import { getDb, getSetting } from '../core/db';
+import { getDb, getSetting, pj } from '../core/db';
 import { now, uid } from '../core/util';
 import { tfMs, type Timeframe } from '../../shared/timeframes';
 import { newShadow, stepShadow, futuresReturn, type Shadow, type ShadowCosts, type FuturesCosts } from '../../shared/shadow';
@@ -16,7 +16,7 @@ import type { Candle } from '../../shared/types';
 import { EXEC, TIME_EXIT, VENUE, VENUE_FEES } from './exec-config';
 import { DEFAULT_BT } from './backtest';
 import type { StrategySignal } from './strategies';
-import { deepResult, type DeepResult } from './deep-evidence';
+import { deepResult, readDeepEvidence, type DeepResult } from './deep-evidence';
 
 export const SHADOW_VERSION = 'shadow-v1';
 // Every shadow is costed both ways: as spot (ret, r_mult: spot fees, borrow on shorts) and as a perpetual future
@@ -100,7 +100,11 @@ export const DEMOTION_RULES = { minTrades: 15, maxProfitFactor: 0.8, lookbackDay
  *    (the PROMOTION_RULES bar).
  */
 export const DEEP_RULES_USE = { vetoShadowTrades: 5, robustMinTrades: 30 };
-type StratRef = { id: string; stage: string; approved_at: number; params?: Record<string, number> | null };
+type StratRef = { id: string; stage: string; approved_at: number; params?: Record<string, number> | null; approved_by?: string | null };
+/** Who switched a strategy off, when only the operator may switch it back on: the operator themself, or the trade review
+ *  (review.ts). A08 retirements are not on this list: A08 may bring back what it retired, on fresh evidence. */
+export const heldBy = (s: { stage: string; approved_by?: string | null }) =>
+  s.stage !== 'paper' && (s.approved_by === 'operator' || s.approved_by?.startsWith('review-')) ? s.approved_by! : null;
 /** Profit factor for the rules: a record with wins and no losses has none (x/0), which counts as unbeatable, not as 0. */
 const pfOf = (sh: { profitFactor: number | null; wins: number; closed: number }) => sh.profitFactor ?? (sh.wins > 0 && sh.wins === sh.closed ? Infinity : 0);
 /** The deep verdict in a few words, for decisions and the BOT page. */
@@ -239,7 +243,9 @@ export function evidenceSizeCap(strategyId: string): EvidenceCap {
   const id = strategyId.split('@')[0];
   const E = EVIDENCE_RULES, R = PROMOTION_RULES;
   const wf = pooledResearch(id);
-  const deep = deepResult(id);
+  // the live parameters, so a result for parameters research has since replaced doesn't lift or impose the cap
+  const live = getDb().query('SELECT params FROM strategies WHERE id=?').get(id) as { params: string | null } | null;
+  const deep = deepResult(id, pj<Record<string, number> | undefined>(live?.params ?? null, undefined));
   if (deep?.verdict === 'robust') return { cap: 1, reason: null, research: wf, shadow: null };
   if (deep?.verdict === 'negative') return { cap: E.cap, reason: `a year of history says it loses (${deep.reason}); bets capped at ${E.cap * 100}%`, research: wf, shadow: null };
   const losing = wf.assets >= E.minResearchAssets && wf.trades >= E.minResearchTrades && wf.profitFactor !== null && wf.profitFactor < E.maxProfitFactor;
@@ -263,13 +269,28 @@ export function promotionStatus(strategies: StratRef[]) {
     const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);
     const deep = deepResult(s.id, s.params);
+    // A year-long result exists, but for parameters research has since replaced. deep-refresh.ts re-checks it within an A08
+    // cycle or two; until then it is not treated as unmeasured (Dec 11-16: four strategies whose history loses went live
+    // this way for 5-25 minutes, then were retired when the re-check came back).
+    const deepPending = !deep && !!readDeepEvidence()?.results[s.id];
+    const held = heldBy(s);
     const shadowLoses = sh.closed >= DEEP_RULES_USE.vetoShadowTrades && (sh.avgRet ?? 0) < 0;
     const standard = sh.closed >= R.minTrades && pfOf(sh) >= R.minProfitFactor && (sh.avgRet ?? 0) > 0
       && wf.assets >= R.minResearchAssets && (wf.expectancy ?? 0) > 0;
-    const path: 'fast' | 'standard' | 'blocked' = deep?.verdict === 'negative' ? 'blocked' : deep?.verdict === 'robust' ? 'fast' : 'standard';
-    const ready = path === 'fast' ? !shadowLoses : path === 'standard' ? standard : false;
-    const why = path === 'fast' ? `a year of history: ${deep!.reason}${shadowLoses ? `; held back: ${sh.closed} shadow trades average a loss` : ''}`
-      : path === 'blocked' ? `blocked: ${deep!.reason}` : `${sh.closed} shadow trades, PF ${sh.profitFactor?.toFixed(2) ?? '—'}; walk-forward PF ${wf.profitFactor?.toFixed(2) ?? '—'} on ${wf.assets} coins`;
+    const path: 'fast' | 'standard' | 'blocked' | 'pending' = held || deep?.verdict === 'negative' ? 'blocked'
+      : deep?.verdict === 'robust' ? 'fast' : deepPending ? 'pending' : 'standard';
+    // A08 retired it on its forward record: the year-long result alone doesn't bring it straight back (retiring resets
+    // approved_at, which emptied the veto window), so fresh shadow trades since then must average a win first.
+    const comeback = s.stage === 'retired';
+    const fastOk = comeback ? sh.closed >= DEEP_RULES_USE.vetoShadowTrades && (sh.avgRet ?? 0) > 0 : !shadowLoses;
+    const ready = path === 'fast' ? fastOk : path === 'standard' ? standard : false;
+    const why = held ? `switched off by ${held === 'operator' ? 'you' : `the trade review (${held})`}; only you can switch it back on`
+      : path === 'fast' ? `a year of history: ${deep!.reason}${fastOk ? '' : comeback
+        ? `; retired on its forward record, so it waits for ${DEEP_RULES_USE.vetoShadowTrades} new shadow trades that average a win (${sh.closed} so far)`
+        : `; held back: ${sh.closed} shadow trades average a loss`}`
+      : path === 'blocked' ? `blocked: ${deep!.reason}`
+      : path === 'pending' ? 'its parameters changed; waiting for the year-long re-check'
+      : `${sh.closed} shadow trades, PF ${sh.profitFactor?.toFixed(2) ?? '—'}; walk-forward PF ${wf.profitFactor?.toFixed(2) ?? '—'} on ${wf.assets} coins`;
     return { id: s.id, stage: s.stage, shadow: sh, research: wf, deep: deepBrief(deep), path, ready, why };
   });
 }
@@ -356,7 +377,7 @@ export function gateRecord(price: (instrument: string) => number | null): { sinc
 }
 
 /** Everything the BOT page shows: totals, per strategy, per blocking rule, and the latest shadows. */
-export function shadowStats(days = 7, stages: Map<string, { stage: string; approved_at: number; params?: Record<string, number> | null }> = new Map()) {
+export function shadowStats(days = 7, stages: Map<string, { stage: string; approved_at: number; params?: Record<string, number> | null; approved_by?: string | null }> = new Map()) {
   const db = getDb();
   const rows = db.query("SELECT * FROM shadow_trades WHERE ts > ? AND status != 'void'").all(now() - days * 86_400_000) as Row[];
   const group = (key: (r: Row) => string | null) => {

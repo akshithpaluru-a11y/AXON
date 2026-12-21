@@ -52,7 +52,7 @@ get('/bot/summary', () => {
   const strategies = listStrategies().map((s) => {
     const ts = byStrat.get(s.id) ?? [];
     const sst = tradeStats(ts.map((t) => t.pnl));
-    const sc = scoreRecord(s.id, s.version);
+    const sc = scoreRecord(s.id, s.version, Infinity, s.params);
     const last = ts.map((t) => t.review).find((r) => r);
     return { id: s.id, version: s.version, stage: s.stage, params: s.params, trades: sst.trades, winRate: sst.winRate, pnl: ts.reduce((a, t) => a + t.pnl, 0),
       expectancy: sst.expectancy, profitFactor: sst.profitFactor, avgRet: ts.length ? ts.reduce((a, t) => a + (t.ret ?? 0), 0) / ts.length : null,
@@ -74,7 +74,7 @@ get('/bot/summary', () => {
 });
 
 // Shadow trades: every signal followed as if taken (see server/trading/shadow.ts). Real outcomes only; empty until signals close.
-get('/shadow/stats', (_r, _p, url) => shadowStats(qn(url, 'days', 7, 1, 60), new Map(listStrategies().map((s) => [s.id, { stage: s.stage, approved_at: s.approved_at, params: s.params }]))));
+get('/shadow/stats', (_r, _p, url) => shadowStats(qn(url, 'days', 7, 1, 60), new Map(listStrategies().map((s) => [s.id, { stage: s.stage, approved_at: s.approved_at, params: s.params, approved_by: s.approved_by }]))));
 
 // Long-history evidence (server/trading/deep-evidence.ts): every strategy over a year of bars, by half, against random entries.
 get('/research/deep', () => {
