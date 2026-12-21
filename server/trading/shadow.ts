@@ -297,6 +297,38 @@ export function demotionStatus(strategies: StratRef[]) {
   });
 }
 
+export interface GateSide { signals: number; closed: number; wins: number; sumR: number; avgR: number | null; open: number; openR: number; missed: number }
+/**
+ * The market breadth gate's record (market-gate.ts), from the first signal it held back: every live-strategy signal it
+ * stopped, followed as if taken, next to the signals the bot did take over the same days. Both sides are shadow results
+ * (same fills and costs) in R at the venue AXON trades, so they compare like for like. Open shadows are marked at the
+ * latest price, as on the Today table. Read-only: the gate never looks at this, it is the BOT page's scorecard.
+ */
+export function gateRecord(price: (instrument: string) => number | null): { since: number; held: GateSide; taken: GateSide } | null {
+  const db = getDb();
+  const first = db.query("SELECT MIN(ts) AS t FROM shadow_trades WHERE blocked_by='market_breadth'").get() as { t: number | null } | null;
+  if (!first?.t) return null;
+  const rows = db.query("SELECT * FROM shadow_trades WHERE ts >= ? AND status != 'void' AND (blocked_by='market_breadth' OR outcome='traded')")
+    .all(first.t) as Row[];
+  const closedR = (r: Row) => (VENUE === 'futures' ? r.r_mult_fut ?? r.r_mult : r.r_mult);
+  const markR = (r: Row) => {
+    const p = price(r.instrument), short = r.direction === 'short';
+    const risk = r.entry == null ? 0 : short ? r.stop - r.entry : r.entry - r.stop;
+    return p == null || r.entry == null || !(risk > 0) ? null : (short ? r.entry - p : p - r.entry) / risk;
+  };
+  const side = (rs: Row[]): GateSide => {
+    const closed = rs.filter((r) => r.status === 'closed').map(closedR).filter((x): x is number => x != null && Number.isFinite(x));
+    const open = rs.filter((r) => r.status === 'open').map(markR).filter((x): x is number => x != null && Number.isFinite(x));
+    const sumR = closed.reduce((a, x) => a + x, 0);
+    return {
+      signals: rs.length, closed: closed.length, wins: closed.filter((x) => x > 0).length, sumR, avgR: closed.length ? sumR / closed.length : null,
+      open: rs.filter((r) => r.status === 'open' || r.status === 'pending').length, openR: open.reduce((a, x) => a + x, 0),
+      missed: rs.filter((r) => r.status === 'missed').length,
+    };
+  };
+  return { since: first.t, held: side(rows.filter((r) => r.blocked_by === 'market_breadth')), taken: side(rows.filter((r) => r.outcome === 'traded')) };
+}
+
 /** Everything the BOT page shows: totals, per strategy, per blocking rule, and the latest shadows. */
 export function shadowStats(days = 7, stages: Map<string, { stage: string; approved_at: number; params?: Record<string, number> | null }> = new Map()) {
   const db = getDb();

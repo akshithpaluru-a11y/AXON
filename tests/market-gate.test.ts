@@ -5,7 +5,8 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import type { Candle } from '../shared/types';
 import { measureBreadth, marketBreadth, forgetBreadth, gateEntry, MARKET_GATE } from '../server/trading/market-gate';
 import { openDb, getDb, j } from '../server/core/db';
-import { classifyCandidate, demotionStatus, DEMOTION_RULES } from '../server/trading/shadow';
+import { classifyCandidate, demotionStatus, DEMOTION_RULES, gateRecord } from '../server/trading/shadow';
+import { VENUE } from '../server/trading/exec-config';
 import { HOURLY_DEPTH, barCap } from '../server/analytics/bars';
 
 const H = 3_600_000, DAY = 86_400_000;
@@ -159,5 +160,46 @@ describe('signals the gate holds back', () => {
     expect(held.demote).toBe(false);
     for (let k = 0; k < DEMOTION_RULES.minTrades; k++) ins(`s${k}`, -0.006, 'score'); // losers held back by scoring still count
     expect(demotionStatus([{ id: 'gated', stage: 'paper', approved_at: Date.now() - DAY }])[0].demote).toBe(true);
+  });
+});
+
+describe("the gate's record (BOT page scorecard)", () => {
+  beforeAll(() => { openDb(':memory:'); });
+  const T0 = Date.now() - 3 * DAY;
+  const ins = (id: string, o: { ts?: number; status: string; outcome: string; blockedBy?: string | null; r?: number | null; entry?: number }) =>
+    getDb().query(`INSERT INTO shadow_trades (id, ts, strategy_id, stage, instrument, asset, tf, direction, ref, stop, target, status, entry, r_mult, r_mult_fut, outcome, blocked_by)
+      VALUES (?,?,'breakout_week@1','paper','coinbase:BTC-USD','BTC','1h','long',100,90,160,?,?,?,?,?,?)`)
+      // r_mult (spot) is set off by 9 so the test shows which costing was read
+      .run(id, o.ts ?? T0 + H, o.status, o.entry ?? 100, o.r == null ? null : o.r + 9, o.r ?? null, o.outcome, o.blockedBy ?? null);
+
+  test('is empty until the gate has held something back', () => {
+    expect(gateRecord(() => 100)).toBeNull();
+  });
+
+  test('held-back setups against the trades taken over the same days, at the venue AXON trades', () => {
+    ins('h1', { ts: T0, status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1 });
+    ins('h2', { status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1 });
+    ins('h3', { status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: 2.5 });
+    ins('h4', { status: 'open', outcome: 'blocked', blockedBy: 'market_breadth' }); // entry 100, stop 90: 105 is +0.5R
+    ins('h5', { status: 'missed', outcome: 'blocked', blockedBy: 'market_breadth' });
+    ins('h6', { status: 'void', outcome: 'blocked', blockedBy: 'market_breadth', r: -1 }); // void: never counted
+    ins('t1', { status: 'closed', outcome: 'traded', r: 1 });
+    ins('t2', { status: 'closed', outcome: 'traded', r: -0.5 });
+    ins('t0', { ts: T0 - DAY, status: 'closed', outcome: 'traded', r: 5 }); // before the gate's first hold: not the same days
+    ins('x1', { status: 'closed', outcome: 'blocked', blockedBy: 'score', r: -3 }); // other blockers are not the gate's
+    ins('x2', { status: 'closed', outcome: 'shadow_only', blockedBy: 'stage:research', r: -3 });
+    const g = gateRecord(() => 105)!;
+    const off = VENUE === 'futures' ? 0 : 9;
+    expect(g.since).toBe(T0);
+    expect(g.held).toMatchObject({ signals: 5, closed: 3, wins: 1, open: 1, missed: 1 });
+    expect(g.held.sumR).toBeCloseTo(0.5 + 3 * off, 10);
+    expect(g.held.avgR!).toBeCloseTo((0.5 + 3 * off) / 3, 10);
+    expect(g.held.openR).toBeCloseTo(0.5, 10);
+    expect(g.taken).toMatchObject({ signals: 2, closed: 2, open: 0 });
+    expect(g.taken.sumR).toBeCloseTo(0.5 + 2 * off, 10);
+  });
+
+  test('an open shadow with no price yet is counted but not marked', () => {
+    expect(gateRecord(() => null)!.held).toMatchObject({ open: 1, openR: 0 });
   });
 });

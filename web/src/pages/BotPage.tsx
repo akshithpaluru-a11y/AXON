@@ -370,8 +370,9 @@ function TodayPanel() {
           Setups still show below and are followed as if taken, so you can see what the pause skipped. Open trades are managed as usual.
         </div>
       ) : null}
+      <GateRecord g={d.gate} />
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,1fr)', gap: 0 }}>
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, overflowX: 'auto' }}>{/* a narrow window scrolls the table instead of spilling it over the chart */}
           {d.setups.length ? (
             <table className="t">
               <thead><tr><th>Time</th><th>Strategy</th><th>Coin</th><th>Result</th><th>Why</th><th className="r" title="the signal followed as if taken (shadow trade): result in R, where 1R is the distance from entry to stop; or the real P&L if it traded">Since then</th></tr></thead>
@@ -406,6 +407,30 @@ function TodayPanel() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The pause's scorecard: the setups it held back, followed as if taken, next to the trades the bot took on the same days. */
+function GateRecord({ g }: { g: any }) {
+  if (!g?.held?.signals) return null;
+  const h = g.held, t = g.taken;
+  const inUsd = (r: number) => (g.riskPct && g.equity ? usd(r * g.riskPct * g.equity, 0) : null);
+  const held$ = inUsd(h.sumR);
+  const day = new Date(g.since).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const verdict = h.closed < 10 ? 'Too few have closed to judge it yet.'
+    : h.sumR < 0 ? 'So far the pause has kept the bot out of losing trades.'
+    : 'So far the pause has cost money: the setups it held back made more than they lost.';
+  const tip = `Every setup the pause held back is followed as if it had been bought, with the same fills and fees as a real trade, so the two sides compare fairly. `
+    + `1R is the distance from entry to stop.${g.riskPct ? ` Dollars use today's bet size: ${pct(g.riskPct, 2, false)} of the account risked per trade.` : ''}`;
+  return (
+    <div title={tip} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '3px 16px', padding: '6px 12px', fontSize: 11.5, lineHeight: 1.5, borderBottom: '1px solid var(--line, #1c232c)' }}>
+      <span className="dim">Pause record since {day}</span>
+      <span><b style={{ color: '#fff' }}>{h.closed}</b> <span className="dim">held back and finished:</span> <b className={cls(h.sumR)}>{R_(h.sumR)}</b>
+        {held$ ? <span className="dim2"> (about {held$})</span> : null}<span className="dim2">, {h.wins} won</span></span>
+      <span><span className="dim">bot&apos;s own trades:</span> <b style={{ color: '#fff' }}>{t.closed}</b> <span className="dim">finished,</span> <b className={cls(t.sumR)}>{R_(t.sumR)}</b></span>
+      {h.open ? <span className="dim2">{h.open} held back still open, {R_(h.openR)} right now</span> : null}
+      <span className="dim">{verdict}</span>
     </div>
   );
 }

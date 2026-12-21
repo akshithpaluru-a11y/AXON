@@ -19,7 +19,7 @@ import { bars } from '../analytics/bars';
 import { hub } from '../market/hub';
 import { ASSETS, ASSET_IDS } from '../core/registry';
 import { marketBreadth, MARKET_GATE } from '../trading/market-gate';
-import { shadowStats, evidenceSizeCap, promotionStatus, demotionStatus, DEEP_RULES_USE } from '../trading/shadow';
+import { shadowStats, evidenceSizeCap, promotionStatus, demotionStatus, DEEP_RULES_USE, gateRecord } from '../trading/shadow';
 import { readDeepEvidence, deepResult, DEEP_RULES } from '../trading/deep-evidence';
 import { historyCoverage } from '../trading/history';
 
@@ -241,5 +241,7 @@ get('/bot/today', (_r, _p, url) => {
     recent: recentRate(live, coins, bars, 30, tz),
     longRun: longRunRate(live),
     market: (() => { const b = marketBreadth(t, ASSET_IDS, bars); return { open: b.open, above50: b.above50, coins: b.n, up: b.up, barT: b.barT, needs: MARKET_GATE.minAbove50, reason: b.reason }; })(),
+    // the gate's scorecard; riskPct and equity let the page put R in dollars at today's bet size
+    gate: (() => { const g = gateRecord(price); return g ? { ...g, riskPct: paper.policy?.riskPerTradePct ?? null, equity: paper.equity().equity } : null; })(),
   };
 });
