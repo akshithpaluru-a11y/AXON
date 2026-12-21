@@ -15,6 +15,8 @@ COPY --from=build /app/web/dist ./web/dist
 COPY package.json tsconfig.json ./
 COPY server ./server
 COPY shared ./shared
+# A frozen copy of the SPX options test (scripts/options-test.ts) so the demo's SPX page has results to show.
+COPY deploy/options-test.json ./deploy/options-test.json
 # Spaces run the container as uid 1000 (the image's bun user). The database lives in /app/data and resets whenever
 # the Space restarts.
 RUN mkdir -p /app/data && chown -R 1000:1000 /app/data
@@ -26,6 +28,7 @@ ENV AXON_DEMO=1 \
     AXON_HOST=0.0.0.0 \
     AXON_PORT=7860 \
     AXON_DB=/app/data/axon.db \
-    AXON_KRAKEN_BOOKS=0
+    AXON_KRAKEN_BOOKS=0 \
+    AXON_OPTIONS_TEST=/app/deploy/options-test.json
 EXPOSE 7860
 CMD ["bun", "run", "server/index.ts"]
