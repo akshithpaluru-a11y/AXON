@@ -166,17 +166,26 @@ describe('signals the gate holds back', () => {
 describe("the gate's record (BOT page scorecard)", () => {
   beforeAll(() => { openDb(':memory:'); });
   const T0 = Date.now() - 3 * DAY;
-  const ins = (id: string, o: { ts?: number; status: string; outcome: string; blockedBy?: string | null; r?: number | null; entry?: number }) =>
-    getDb().query(`INSERT INTO shadow_trades (id, ts, strategy_id, stage, instrument, asset, tf, direction, ref, stop, target, status, entry, r_mult, r_mult_fut, outcome, blocked_by)
-      VALUES (?,?,'breakout_week@1','paper','coinbase:BTC-USD','BTC','1h','long',100,90,160,?,?,?,?,?,?)`)
+  let k = 0;
+  /** a shadow on `coin`; filled ones enter at `at` (hours after T0) and, when closed, exit `hold` hours later */
+  const ins = (id: string, o: { ts?: number; coin?: string; status: string; outcome: string; blockedBy?: string | null; r?: number | null; at?: number | null; hold?: number }) => {
+    const filled = o.status === 'open' || o.status === 'closed';
+    const at = o.at === undefined ? ++k : o.at;
+    const entryT = filled && at != null ? T0 + at * H : null;
+    const exitT = o.status === 'closed' && entryT != null ? entryT + (o.hold ?? 0.5) * H : null;
+    getDb().query(`INSERT INTO shadow_trades (id, ts, strategy_id, stage, instrument, asset, tf, direction, ref, stop, target, status, entry, entry_t, exit_t, r_mult, r_mult_fut, outcome, blocked_by)
+      VALUES (?,?,'breakout_week@1','paper',?,?,'1h','long',100,90,160,?,?,?,?,?,?,?,?)`)
       // r_mult (spot) is set off by 9 so the test shows which costing was read
-      .run(id, o.ts ?? T0 + H, o.status, o.entry ?? 100, o.r == null ? null : o.r + 9, o.r ?? null, o.outcome, o.blockedBy ?? null);
+      .run(id, o.ts ?? T0 + H, `coinbase:${o.coin ?? id}-USD`, o.coin ?? id, o.status, filled ? 100 : null, entryT, exitT,
+        o.r == null ? null : o.r + 9, o.r ?? null, o.outcome, o.blockedBy ?? null);
+  };
+  const off = VENUE === 'futures' ? 0 : 9;
 
   test('is empty until the gate has held something back', () => {
     expect(gateRecord(() => 100)).toBeNull();
   });
 
-  test('held-back setups against the trades taken over the same days, at the venue AXON trades', () => {
+  test('held-back setups against the ones let through over the same days, at the venue AXON trades', () => {
     ins('h1', { ts: T0, status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1 });
     ins('h2', { status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1 });
     ins('h3', { status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: 2.5 });
@@ -189,17 +198,31 @@ describe("the gate's record (BOT page scorecard)", () => {
     ins('x1', { status: 'closed', outcome: 'blocked', blockedBy: 'score', r: -3 }); // other blockers are not the gate's
     ins('x2', { status: 'closed', outcome: 'shadow_only', blockedBy: 'stage:research', r: -3 });
     const g = gateRecord(() => 105)!;
-    const off = VENUE === 'futures' ? 0 : 9;
     expect(g.since).toBe(T0);
-    expect(g.held).toMatchObject({ signals: 5, closed: 3, wins: 1, open: 1, missed: 1 });
+    expect(g.held).toMatchObject({ signals: 5, closed: 3, wins: 1, open: 1, openMarked: 1, missed: 1, overlap: 0 });
     expect(g.held.sumR).toBeCloseTo(0.5 + 3 * off, 10);
     expect(g.held.avgR!).toBeCloseTo((0.5 + 3 * off) / 3, 10);
-    expect(g.held.openR).toBeCloseTo(0.5, 10);
-    expect(g.taken).toMatchObject({ signals: 2, closed: 2, open: 0 });
+    expect(g.held.openR!).toBeCloseTo(0.5, 10);
+    expect(g.taken).toMatchObject({ signals: 2, closed: 2, open: 0, openR: null });
     expect(g.taken.sumR).toBeCloseTo(0.5 + 2 * off, 10);
   });
 
-  test('an open shadow with no price yet is counted but not marked', () => {
-    expect(gateRecord(() => null)!.held).toMatchObject({ open: 1, openR: 0 });
+  test('an open shadow with no price yet is counted but its mark is unknown, not zero', () => {
+    expect(gateRecord(() => null)!.held).toMatchObject({ open: 1, openR: null, openMarked: 0 });
+  });
+
+  test('one position per coin: a held-back setup on a coin the bot was already in is left out', () => {
+    // two strategies fire on SOL while the gate is shut: the second fills while the first is still held
+    ins('s1', { coin: 'SOL', status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1, at: 10, hold: 5 });
+    ins('s2', { coin: 'SOL', status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1, at: 12, hold: 5 });
+    ins('s3', { coin: 'SOL', status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: 2, at: 15, hold: 1 }); // s1 exited at 15: free again
+    // a real position on ADA from hour 20 to 30 blocks a held-back ADA fill at hour 25
+    getDb().query("INSERT INTO positions (id, instrument, asset, side, qty, entry_price, opened_at, closed_at, status) VALUES ('p1','coinbase:ADA-USD','ADA','long',1,1,?,?,'closed')")
+      .run(T0 + 20 * H, T0 + 30 * H);
+    ins('a1', { coin: 'ADA', status: 'closed', outcome: 'blocked', blockedBy: 'market_breadth', r: -1, at: 25 });
+    const g = gateRecord(() => 105)!;
+    expect(g.held.overlap).toBe(2); // s2 and a1
+    expect(g.held.closed).toBe(3 + 2); // h1-h3, s1, s3
+    expect(g.held.sumR).toBeCloseTo(0.5 + 1 + 5 * off, 10);
   });
 });

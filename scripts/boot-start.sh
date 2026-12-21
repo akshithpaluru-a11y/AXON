@@ -35,6 +35,10 @@ wait_up() { i=0; while ! up; do i=$((i + 1)); [ $i -gt 36 ] && return 1; sleep 5
 
 agent_back() {
   [ -f "$PARKED" ] && mv "$PARKED" "$AGENT"
+  # the login agent gets the same open-file room as the daemon (launchd's default soft limit is 256)
+  if [ -f "$AGENT" ]; then
+    plutil -replace SoftResourceLimits -json '{"NumberOfFiles":8192}' "$AGENT" 2>/dev/null && chown "$U":staff "$AGENT" 2>/dev/null
+  fi
   launchctl bootstrap "gui/$UID_" "$AGENT" 2>/dev/null || launchctl kickstart -k "gui/$UID_/$LABEL" 2>/dev/null
 }
 
@@ -122,7 +126,12 @@ install() {
 # plist if AXON doesn't answer within 3 minutes. Positions and history live in data/, so a restart loses nothing.
 update() {
   need_root update
+  [ "$U" != root ] || { say "run it with sudo from your own account, not as root"; exit 1; }
+  [ -x "$BUN" ] || { say "no bun at $BUN"; exit 1; }
+  [ -f "$REPO/server/index.ts" ] || { say "no AXON checkout at $REPO"; exit 1; }
   launchctl print "system/$LABEL" >/dev/null 2>&1 || { say "the boot daemon isn't installed; use: sudo sh scripts/boot-start.sh install"; exit 1; }
+  cur=$(plutil -extract WorkingDirectory raw "$DAEMON" 2>/dev/null)
+  [ "$cur" = "$REPO" ] || { say "the installed daemon runs $cur, not this checkout ($REPO); run update from there"; exit 1; }
   tmp=$(mktemp)
   plist > "$tmp"
   plutil -lint "$tmp" >/dev/null || { say "generated plist is invalid"; rm -f "$tmp"; exit 1; }

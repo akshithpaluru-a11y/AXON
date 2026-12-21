@@ -14,7 +14,8 @@ export interface Power {
   remainingMin: number | null;
   asOf: number;
 }
-export const POWER_WARN = { lowPct: 20, critPct: 10, everyMs: 120_000 };
+/** read every 30 s (pmset takes ~50 ms) so the badge goes away soon after the charger goes in */
+export const POWER_WARN = { lowPct: 20, critPct: 10, everyMs: 30_000, readTimeoutMs: 3_000 };
 
 /** `pmset -g batt` output as a Power; null when there is no battery line (a desktop Mac) or the text is unrecognised. */
 export function parsePmset(text: string, asOf = Date.now()): Power | null {
@@ -47,9 +48,11 @@ export function startPowerWatch() {
   if (process.platform !== 'darwin') return;
   const read = () => {
     try {
-      const out = Bun.spawnSync(['/usr/bin/pmset', '-g', 'batt'], { stdout: 'pipe', stderr: 'ignore' });
+      // synchronous but capped: a stuck powerd can't hold up the server for more than readTimeoutMs
+      const out = Bun.spawnSync(['/usr/bin/pmset', '-g', 'batt'], { stdout: 'pipe', stderr: 'ignore', timeout: POWER_WARN.readTimeoutMs });
       current = out.success ? parsePmset(out.stdout.toString()) : null;
     } catch { current = null; }
+    if (!current) return; // a failed read keeps the warnings already given, so a flaky pmset can't repeat them
     const n = batteryNote(current, warned);
     warned = n.level;
     if (n.msg) log('warn', 'power', n.msg);

@@ -415,21 +415,28 @@ function TodayPanel() {
 function GateRecord({ g }: { g: any }) {
   if (!g?.held?.signals) return null;
   const h = g.held, t = g.taken;
-  const inUsd = (r: number) => (g.riskPct && g.equity ? usd(r * g.riskPct * g.equity, 0) : null);
+  // about-dollars to the nearest $10 (usd() would round anything over $1K to whole thousands)
+  const inUsd = (r: number) => {
+    if (!g.riskPct || !g.equity) return null;
+    const x = Math.round((r * g.riskPct * g.equity) / 10) * 10;
+    return `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US')}`;
+  };
   const held$ = inUsd(h.sumR);
   const day = new Date(g.since).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const verdict = h.closed < 10 ? 'Too few have closed to judge it yet.'
     : h.sumR < 0 ? 'So far the pause has kept the bot out of losing trades.'
     : 'So far the pause has cost money: the setups it held back made more than they lost.';
-  const tip = `Every setup the pause held back is followed as if it had been bought, with the same fills and fees as a real trade, so the two sides compare fairly. `
+  const tip = 'Both sides are followed the same way, with simulated fills and fees as for a real trade, so they compare fairly. '
+    + 'Let through means setups the pause allowed and the bot sent an order for; their results can differ a little from the TRADES page. '
+    + `The bot holds one position per coin, so a held-back setup on a coin it was already in is left out${h.overlap ? ` (${h.overlap} so far)` : ''}. `
     + `1R is the distance from entry to stop.${g.riskPct ? ` Dollars use today's bet size: ${pct(g.riskPct, 2, false)} of the account risked per trade.` : ''}`;
   return (
     <div title={tip} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '3px 16px', padding: '6px 12px', fontSize: 11.5, lineHeight: 1.5, borderBottom: '1px solid var(--line, #1c232c)' }}>
       <span className="dim">Pause record since {day}</span>
       <span><b style={{ color: '#fff' }}>{h.closed}</b> <span className="dim">held back and finished:</span> <b className={cls(h.sumR)}>{R_(h.sumR)}</b>
         {held$ ? <span className="dim2"> (about {held$})</span> : null}<span className="dim2">, {h.wins} won</span></span>
-      <span><span className="dim">bot&apos;s own trades:</span> <b style={{ color: '#fff' }}>{t.closed}</b> <span className="dim">finished,</span> <b className={cls(t.sumR)}>{R_(t.sumR)}</b></span>
-      {h.open ? <span className="dim2">{h.open} held back still open, {R_(h.openR)} right now</span> : null}
+      <span><b style={{ color: '#fff' }}>{t.closed}</b> <span className="dim">let through and finished:</span> <b className={cls(t.sumR)}>{R_(t.sumR)}</b></span>
+      {h.open ? <span className="dim2">{h.open} held back still open{h.openR != null ? `, ${R_(h.openR)} right now` : ''}</span> : null}
       <span className="dim">{verdict}</span>
     </div>
   );

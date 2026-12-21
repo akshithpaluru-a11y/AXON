@@ -297,12 +297,22 @@ export function demotionStatus(strategies: StratRef[]) {
   });
 }
 
-export interface GateSide { signals: number; closed: number; wins: number; sumR: number; avgR: number | null; open: number; openR: number; missed: number }
+export interface GateSide {
+  signals: number; closed: number; wins: number; sumR: number; avgR: number | null; open: number;
+  /** open shadows marked at the latest price, summed; null when none of them has a price yet (just after a restart) */
+  openR: number | null; openMarked: number; missed: number;
+  /** held-back shadows left out because the bot already held that coin (one position per coin): another held-back
+   *  setup it would have taken first, or a real position */
+  overlap: number;
+}
 /**
- * The market breadth gate's record (market-gate.ts), from the first signal it held back: every live-strategy signal it
- * stopped, followed as if taken, next to the signals the bot did take over the same days. Both sides are shadow results
- * (same fills and costs) in R at the venue AXON trades, so they compare like for like. Open shadows are marked at the
- * latest price, as on the Today table. Read-only: the gate never looks at this, it is the BOT page's scorecard.
+ * The market breadth gate's record (market-gate.ts), from the first signal it held back: the live-strategy setups it
+ * stopped, followed as if taken, next to the setups it let through (routed to an order) over the same days. Both sides
+ * are shadow results (same fills and costs) in R at the venue AXON trades, so they compare like for like; the let-through
+ * side can differ a little from the TRADES page (an order that rested unfilled, a shadow voided on a data gap).
+ * The bot holds one position per coin (risk.ts already_holding), so a held-back setup whose entry falls while the bot
+ * held the coin, through an earlier held-back setup or a real position, is left out rather than counted twice.
+ * Open shadows are marked at the latest price, as on the Today table. Read-only: the gate never looks at this.
  */
 export function gateRecord(price: (instrument: string) => number | null): { since: number; held: GateSide; taken: GateSide } | null {
   const db = getDb();
@@ -316,17 +326,33 @@ export function gateRecord(price: (instrument: string) => number | null): { sinc
     const risk = r.entry == null ? 0 : short ? r.stop - r.entry : r.entry - r.stop;
     return p == null || r.entry == null || !(risk > 0) ? null : (short ? r.entry - p : p - r.entry) / risk;
   };
-  const side = (rs: Row[]): GateSide => {
+  const side = (rs: Row[], overlap = 0): GateSide => {
     const closed = rs.filter((r) => r.status === 'closed').map(closedR).filter((x): x is number => x != null && Number.isFinite(x));
-    const open = rs.filter((r) => r.status === 'open').map(markR).filter((x): x is number => x != null && Number.isFinite(x));
+    const marks = rs.filter((r) => r.status === 'open').map(markR).filter((x): x is number => x != null && Number.isFinite(x));
     const sumR = closed.reduce((a, x) => a + x, 0);
     return {
       signals: rs.length, closed: closed.length, wins: closed.filter((x) => x > 0).length, sumR, avgR: closed.length ? sumR / closed.length : null,
-      open: rs.filter((r) => r.status === 'open' || r.status === 'pending').length, openR: open.reduce((a, x) => a + x, 0),
-      missed: rs.filter((r) => r.status === 'missed').length,
+      open: rs.filter((r) => r.status === 'open' || r.status === 'pending').length,
+      openR: marks.length ? marks.reduce((a, x) => a + x, 0) : null, openMarked: marks.length,
+      missed: rs.filter((r) => r.status === 'missed').length, overlap,
     };
   };
-  return { since: first.t, held: side(rows.filter((r) => r.blocked_by === 'market_breadth')), taken: side(rows.filter((r) => r.outcome === 'traded')) };
+  // one position per coin: walk the held-back fills in entry order and keep one only if the coin was free at its entry
+  const held = rows.filter((r) => r.blocked_by === 'market_breadth');
+  const posQ = db.query('SELECT opened_at, closed_at FROM positions WHERE instrument=? AND opened_at <= ? AND (closed_at IS NULL OR closed_at > ?) LIMIT 1');
+  const busy = new Map<string, { from: number; to: number }[]>();
+  const kept: Row[] = [];
+  let overlap = 0;
+  for (const r of [...held].sort((x, y) => (x.entry_t ?? x.ts) - (y.entry_t ?? y.ts))) {
+    if (r.entry_t == null) { kept.push(r); continue; } // never filled (pending or missed): it held nothing
+    const t = r.entry_t;
+    if ((busy.get(r.instrument) ?? []).some((w) => t >= w.from && t < w.to) || posQ.get(r.instrument, t, t)) { overlap++; continue; }
+    kept.push(r);
+    const w = busy.get(r.instrument) ?? [];
+    w.push({ from: t, to: r.exit_t ?? Infinity });
+    busy.set(r.instrument, w);
+  }
+  return { since: first.t, held: side(kept, overlap), taken: side(rows.filter((r) => r.outcome === 'traded')) };
 }
 
 /** Everything the BOT page shows: totals, per strategy, per blocking rule, and the latest shadows. */
