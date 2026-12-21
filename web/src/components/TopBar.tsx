@@ -59,6 +59,7 @@ export function TopBar() {
         {killed && <div className="tb-item" style={{ background: 'var(--crit)', color: '#000', fontWeight: 800 }}>KILL SWITCH</div>}
         <BotPulse />
         <div className="tb-item" style={{ cursor: 'pointer' }} onClick={() => goto('BOT')} title="Paper account return since start · click for bot performance"><span className="b paper">PAPER</span><span className={cls(ret)} style={{ fontWeight: 800 }}>{pct(ret)}</span></div>
+        <PowerItem p={sys?.power} />
         <div className="tb-item" title={health.map((h: any) => `${h.source}: ${h.status}`).join('\n')}><span className={`dot ${ws ? (bad.length ? 'stale' : 'live') : 'offline'}`} /> FEEDS {live}/{health.length}</div>
         <div className="tb-item" title={llm ? (llm.status === 'ready' ? `LLM brief synthesis: ${llm.model}. Agents remain deterministic.` : llm.reason) : 'unknown'}><span className="k">AI</span><span className={llm?.status === 'ready' ? 'up' : 'dim'}>{llm?.status === 'ready' ? 'LLM+DET' : 'DET'}</span></div>
         <div className="tb-item tb-clock" title={new Date(now).toString()}>{new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}<small>LOCAL</small></div>
@@ -68,6 +69,19 @@ export function TopBar() {
   );
 }
 
+
+/** Shown only while the Mac runs on battery: AXON stops when the battery runs out (it did on Dec 19). */
+function PowerItem({ p }: { p: any }) {
+  if (!p || p.source !== 'battery' || p.pct == null) return null;
+  const low = p.pct <= (p.lowPct ?? 20);
+  const left = p.remainingMin ? `about ${Math.floor(p.remainingMin / 60)}h ${p.remainingMin % 60}m left` : 'still estimating the time left';
+  return (
+    <div className="tb-item" style={low ? { color: 'var(--crit)', fontWeight: 800 } : undefined}
+      title={`The Mac is running on battery: ${p.pct}%, ${left}. AXON stops when the battery runs out, as it did on Dec 19. Plug in the charger to keep the bot running.`}>
+      <span className="k">BATTERY</span><span className={low ? '' : 'dim'}>{p.pct}%</span>
+    </div>
+  );
+}
 
 /** Bot heartbeat: is the bot actually checking bars right now, how many strategies are live, open position. Click → TRADES. */
 function BotPulse() {

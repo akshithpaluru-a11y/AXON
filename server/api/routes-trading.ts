@@ -20,6 +20,7 @@ import { barStats } from '../analytics/bars';
 import { boot } from '../boot';
 import { alpacaMirror, mirrorComparison, recentBrokerOrders } from '../broker/mirror';
 import { equityTrend } from '../broker/equity-trend';
+import { power, POWER_WARN } from '../core/power';
 
 const ACTOR = 'operator';
 
@@ -28,6 +29,7 @@ get('/system', () => ({
   asOf: now(), mode: paper.mode, uptimeMs: now() - boot.startedAt, demo: isDemo(),
   live: { available: false, reason: "Live trading is not implemented in this build. No code path places real orders. The only credentials accepted are optional Alpaca PAPER keys, used solely against Alpaca's paper endpoint." },
   alpaca: { state: alpacaMirror.state, reason: alpacaMirror.reason },
+  power: (() => { const p = power(); return p ? { ...p, lowPct: POWER_WARN.lowPct } : null; })(),
   llm: llmStatus(), llmUsage, http: httpStats, krakenBook: krakenStats, bars: barStats, research: researchStats,
   paper: { startingCash: PAPER_CONFIG.startingCash, takerFee: PAPER_CONFIG.takerFee, makerFee: PAPER_CONFIG.makerFee, venue: EXEC.venue, borrowFeePer4h: EXEC.borrowFeePer4h, funding: EXEC.funding, feeNote: `assumed ${EXEC.venue} fees (AXON_VENUE=futures|spot); override with AXON_TAKER_FEE / AXON_MAKER_FEE`, latencyMs: PAPER_CONFIG.latencyMs, orderStyle: PAPER_CONFIG.orderStyle,
     fillModel: PAPER_CONFIG.orderStyle === 'limit' ? 'post-only limit entries rest at the live best bid and fill only from real trades (queue model); stops and time stops walk the live L2 book' : 'market orders walk the live Coinbase L2 book after simulated latency' },

@@ -5,6 +5,7 @@
 # which starts once the disk is unlocked, running as you (not root), with the same command, folder and log.
 #
 #   sudo sh scripts/boot-start.sh install     switch from the login agent to the boot daemon
+#   sudo sh scripts/boot-start.sh update      rewrite the installed daemon with this file's current settings
 #   sudo sh scripts/boot-start.sh uninstall   switch back to the login agent
 #   sh scripts/boot-start.sh status           which one is running
 #   sh scripts/boot-start.sh plist            print the daemon plist it would install
@@ -76,6 +77,9 @@ plist() {
     <key>KeepAlive</key><true/>
     <key>ThrottleInterval</key><integer>15</integer>
     <key>ProcessType</key><string>Interactive</string>
+    <!-- launchd starts jobs with a soft limit of 256 open files. AXON holds about 60 and more at each hourly close
+         (40 coins of bar fetches, sockets, research workers); bun's crash on Dec 19 2026 named that 256 limit. -->
+    <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>8192</integer></dict>
 </dict>
 </plist>
 EOF
@@ -114,6 +118,41 @@ install() {
   fi
 }
 
+# Swap the installed daemon's plist for the one this file generates now, restart AXON on it, and go back to the old
+# plist if AXON doesn't answer within 3 minutes. Positions and history live in data/, so a restart loses nothing.
+update() {
+  need_root update
+  launchctl print "system/$LABEL" >/dev/null 2>&1 || { say "the boot daemon isn't installed; use: sudo sh scripts/boot-start.sh install"; exit 1; }
+  tmp=$(mktemp)
+  plist > "$tmp"
+  plutil -lint "$tmp" >/dev/null || { say "generated plist is invalid"; rm -f "$tmp"; exit 1; }
+  if cmp -s "$tmp" "$DAEMON"; then say "already up to date"; rm -f "$tmp"; status; exit 0; fi
+  old=$(mktemp)
+  cp "$DAEMON" "$old"
+  say "restarting AXON with the new settings"
+  launchctl bootout "system/$LABEL" 2>/dev/null
+  if ! port_free; then
+    say "something still listens on :7340; keeping the old settings"
+    launchctl bootstrap system "$DAEMON" 2>/dev/null; rm -f "$tmp" "$old"; exit 1
+  fi
+  /usr/bin/install -m 644 -o root -g wheel "$tmp" "$DAEMON" && rm -f "$tmp"
+  launchctl bootstrap system "$DAEMON"
+  if wait_up; then
+    rm -f "$old"
+    say "done: AXON is back up with the new settings"
+    status
+  else
+    say "AXON did not answer within 3 minutes; going back to the old settings. Last log lines:"
+    tail -n 15 "$LOG"
+    launchctl bootout "system/$LABEL" 2>/dev/null
+    port_free
+    /usr/bin/install -m 644 -o root -g wheel "$old" "$DAEMON" && rm -f "$old"
+    launchctl bootstrap system "$DAEMON"
+    wait_up && say "back up on the old settings" || say "AXON is not answering yet; check $LOG"
+    exit 1
+  fi
+}
+
 uninstall() {
   need_root uninstall
   launchctl bootout "system/$LABEL" 2>/dev/null
@@ -125,8 +164,9 @@ uninstall() {
 
 case "${1:-status}" in
   install) install ;;
+  update) update ;;
   uninstall) uninstall ;;
   status) status ;;
   plist) plist ;;
-  *) echo "usage: sudo sh scripts/boot-start.sh install|uninstall, or sh scripts/boot-start.sh status"; exit 1 ;;
+  *) echo "usage: sudo sh scripts/boot-start.sh install|update|uninstall, or sh scripts/boot-start.sh status"; exit 1 ;;
 esac

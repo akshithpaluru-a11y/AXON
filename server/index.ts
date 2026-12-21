@@ -32,6 +32,7 @@ import { A01, A02, A04 } from './agents/intel-agents';
 import { startTradingAgents } from './agents/trading-agents';
 import { llmStatus } from './agents/llm';
 import { shared } from './agents/state';
+import { startPowerWatch } from './core/power';
 import { existsSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 
@@ -219,6 +220,7 @@ async function main() {
   boot.setStatus('live', 'blocked', 'Not implemented in this build. Paper trading only.');
   boot.finish();
   setInterval(() => paper.snapshotEquity(), 60_000);
+  startPowerWatch(); // the Mac's battery: top bar badge and a log warning when it runs low
   // Bounded growth for pure logs and caches (agent job records, research candle cache); see RETENTION in core/db.
   const prune = () => {
     try { const r = pruneHistory(); if (r.jobs || r.candles || r.backtests) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles, ${r.backtests} old walk-forwards`); }
