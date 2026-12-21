@@ -28,13 +28,15 @@ async function fetchTf(asset: string, tf: '5m' | '1h', days: number) {
     const e = Math.min(end, s + step);
     if (have.n && s >= have.mn && e <= have.mx + ms) continue; // already stored
     for (let tries = 0; tries < 6; tries++) {
-      let r: Response;
+      let rows: number[][]; // [time, low, high, open, close, volume], newest first
       try {
-        r = await fetch(`https://api.exchange.coinbase.com/products/${asset}-USD/candles?granularity=${g}&start=${new Date(s).toISOString()}&end=${new Date(e).toISOString()}`, { headers: { 'user-agent': 'axon-research' } });
+        // a request that never answers would hang the whole refresh (nothing else is re-checked while it runs)
+        const r = await fetch(`https://api.exchange.coinbase.com/products/${asset}-USD/candles?granularity=${g}&start=${new Date(s).toISOString()}&end=${new Date(e).toISOString()}`,
+          { headers: { 'user-agent': 'axon-research' }, signal: AbortSignal.timeout(30_000) });
+        if (r.status === 429 || r.status >= 500) { await sleep(1000 * (tries + 1)); continue; }
+        if (!r.ok) { fails++; break; }
+        rows = (await r.json()) as number[][];
       } catch { await sleep(1000 * (tries + 1)); continue; }
-      if (r.status === 429 || r.status >= 500) { await sleep(1000 * (tries + 1)); continue; }
-      if (!r.ok) { fails++; break; }
-      const rows = (await r.json()) as number[][]; // [time, low, high, open, close, volume], newest first
       if (rows.length) seen = true;
       else if (!seen && !have.n) emptyUntil = e; // nothing yet: before the listing
       db.transaction(() => {

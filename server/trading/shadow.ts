@@ -246,8 +246,12 @@ export function evidenceSizeCap(strategyId: string): EvidenceCap {
   // the live parameters, so a result for parameters research has since replaced doesn't lift or impose the cap
   const live = getDb().query('SELECT params FROM strategies WHERE id=?').get(id) as { params: string | null } | null;
   const deep = deepResult(id, pj<Record<string, number> | undefined>(live?.params ?? null, undefined));
+  // a result for parameters research has since replaced: an old "wins" no longer lifts the cap, but an old "loses"
+  // keeps it until the re-check lands (as promotionStatus waits), rather than the strategy counting as never measured
+  const old = deep ? null : readDeepEvidence()?.results[id] ?? null;
   if (deep?.verdict === 'robust') return { cap: 1, reason: null, research: wf, shadow: null };
-  if (deep?.verdict === 'negative') return { cap: E.cap, reason: `a year of history says it loses (${deep.reason}); bets capped at ${E.cap * 100}%`, research: wf, shadow: null };
+  const loses = deep?.verdict === 'negative' ? deep : old?.verdict === 'negative' ? old : null;
+  if (loses) return { cap: E.cap, reason: `a year of history says it loses (${loses.reason}${loses === old ? '; re-checking its new parameters' : ''}); bets capped at ${E.cap * 100}%`, research: wf, shadow: null };
   const losing = wf.assets >= E.minResearchAssets && wf.trades >= E.minResearchTrades && wf.profitFactor !== null && wf.profitFactor < E.maxProfitFactor;
   if (!losing) return { cap: 1, reason: null, research: wf, shadow: null };
   const rows = getDb().query(`SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending') ${COUNTS}`)

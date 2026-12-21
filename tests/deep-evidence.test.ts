@@ -178,6 +178,21 @@ describe('the verdict in the rules', () => {
     expect(evidenceSizeCap('good@1.0.0').cap).toBe(1);
     expect(evidenceSizeCap('bad@1.0.0').cap).toBe(EVIDENCE_RULES.cap);
   });
+  test('bet size after research changes the parameters: an old "loses" keeps the cap, an old "wins" no longer lifts it', () => {
+    const row = getDb().query("INSERT OR REPLACE INTO strategies (id, version, params, stage) VALUES (?, '1.0.1', ?, 'paper')");
+    row.run('badbutwinning', JSON.stringify({ a: 2 }));
+    row.run('good', JSON.stringify({ a: 2 }));
+    try {
+      const b = evidenceSizeCap('badbutwinning@1.0.1');
+      expect(b.cap).toBe(EVIDENCE_RULES.cap);
+      expect(b.reason).toContain('re-checking');
+      // a winning shadow record alone would lift it: without the old result it is treated as unmeasured
+      expect(evidenceSizeCap('good@1.0.1').reason ?? '').not.toContain('a year of history');
+      // with the live parameters matching, the usual verdicts apply
+      row.run('good', JSON.stringify({ a: 1 }));
+      expect(evidenceSizeCap('good@1.0.1').cap).toBe(1);
+    } finally { getDb().run("DELETE FROM strategies WHERE id IN ('badbutwinning', 'good')"); }
+  });
 });
 
 test('stats', () => {

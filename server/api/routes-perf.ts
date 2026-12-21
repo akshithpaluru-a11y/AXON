@@ -56,7 +56,7 @@ get('/bot/summary', () => {
     const last = ts.map((t) => t.review).find((r) => r);
     return { id: s.id, version: s.version, stage: s.stage, params: s.params, trades: sst.trades, winRate: sst.winRate, pnl: ts.reduce((a, t) => a + t.pnl, 0),
       expectancy: sst.expectancy, profitFactor: sst.profitFactor, avgRet: ts.length ? ts.reduce((a, t) => a + (t.ret ?? 0), 0) / ts.length : null,
-      versionRecord: sc.stats, atRisk: sc.reasons, lastReview: last ?? null, ...sizeFor(s.id), pendingProposals: props.filter((p) => p.strategy_id === s.id && p.status === 'pending') };
+      versionRecord: sc.stats, atRisk: sc.reasons, judgeAt: sc.minTrades, robust: sc.robust, lastReview: last ?? null, ...sizeFor(s.id), pendingProposals: props.filter((p) => p.strategy_id === s.id && p.status === 'pending') };
   });
   const fills = db.query(`SELECT f.ts, f.price, f.qty, f.fee, f.liquidity, o.instrument, o.side, o.intent, o.type, o.strategy, o.position_id
     FROM fills f JOIN orders o ON o.id=f.order_id ORDER BY f.ts DESC LIMIT 200`).all();

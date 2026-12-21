@@ -148,7 +148,7 @@ export function BotPage() {
               <td className="r"><span className="hc" style={heat(st.avgRet, 0.01)}>{pct(st.avgRet)}</span></td>
               <td className="r">{ok(st.profitFactor) ? num(st.profitFactor, 2) : '—'}</td>
               <td style={{ whiteSpace: 'normal', maxWidth: 260, fontSize: 10.5 }}>{st.lastReview ? <><Badge s={VERDICT[st.lastReview.verdict].s}>{VERDICT[st.lastReview.verdict].label}</Badge> <span className="dim">{st.lastReview.reasons.join('; ')}</span></> : <span className="dim2">no trades yet</span>}</td>
-              <td style={{ whiteSpace: 'normal', maxWidth: 200, fontSize: 10.5 }} className={st.atRisk.length ? 'warn' : 'dim2'}>{st.atRisk.length ? st.atRisk.join('; ') : `${st.versionRecord.consecLosses} loss streak · ${st.versionRecord.trades}/${d.review.rules.minTrades} trades to judge`}</td>
+              <td style={{ whiteSpace: 'normal', maxWidth: 200, fontSize: 10.5 }} className={st.atRisk.length ? 'warn' : 'dim2'}>{st.atRisk.length ? st.atRisk.join('; ') : `${st.robust ? '' : `${st.versionRecord.consecLosses} loss streak · `}${st.versionRecord.trades}/${st.judgeAt ?? d.review.rules.minTrades} trades to judge`}</td>
               <td className="nowrap">
                 {st.pendingProposals.map((p: any) => <span key={p.id} style={{ marginRight: 6 }} title={JSON.stringify(p.params)}><button onClick={() => void post(`/research/proposals/${p.id}/approve`, { note: 'approved on BOT' }).then(reload)}>apply improvement</button><button onClick={() => void post(`/research/proposals/${p.id}/reject`, { note: 'rejected on BOT' }).then(reload)}>✕</button></span>)}
                 {st.stage === 'research' ? <button title="Not yet through the walk-forward test. Trading it now skips that evidence bar." onClick={() => { if (confirm(`Start paper-trading ${st.id}? It has not passed the walk-forward test yet.`)) act(st.id, 'reactivate'); }}>trade it</button>
@@ -207,7 +207,8 @@ function DeepPanel() {
     if (x.stage === 'paper') return x.demote ? <span className="dn">retiring</span> : <span className="dim2">live</span>;
     if (x.path === 'blocked') return <span className="dim2" title={x.why}>kept out</span>;
     if (x.path === 'pending') return <span className="dim2" title={x.why}>re-checking history</span>;
-    if (x.path === 'fast') return x.ready ? <Badge s="ok">{'promoting'}</Badge> : <span className="dim" title={x.why}>held back by shadow</span>;
+    if (x.path === 'fast') return x.ready ? <Badge s="ok">{'promoting'}</Badge>
+      : <span className="dim" title={x.why}>{x.stage === 'retired' ? 'needs new winning shadow trades' : 'held back by shadow'}</span>;
     return <span className="dim2">needs shadow record</span>;
   };
   return (
@@ -234,7 +235,7 @@ function DeepPanel() {
       </table>
       <div className="note" style={{ padding: '4px 8px' }}>
         Three weeks of shadow trades can't tell skill from luck, so every strategy is also replayed with its live code over the long history (the exact entries, stops, cost floor and time-exit rule, at {d.venue ?? 'venue'} fees), split into two halves.
-        WINS means it made money in both halves, beat random entries with the same stops in both, and had profit factor {d.rules?.minPf}+ on {d.rules?.minPositiveCoins}+ coins: it goes live at once unless {d.use?.vetoShadowTrades}+ shadow trades already average a loss.
+        WINS means it made money in both halves, beat random entries with the same stops in both, and had profit factor {d.rules?.minPf}+ on {d.rules?.minPositiveCoins}+ coins: it goes live at once unless {d.use?.vetoShadowTrades}+ shadow trades already average a loss. If the bot retired it, it comes back only after {d.use?.vetoShadowTrades}+ new shadow trades that average a win; if you or the trade review switched it off, it stays off until you switch it back on.
         LOSES means it lost in both halves: it never goes live, and a live one is retired unless its shadow record clearly wins.
         Random shorts made money in these bear-market years, which is why "vs random" matters.
       </div>
@@ -271,7 +272,8 @@ function ShadowPanel() {
                 {cell(x)}
                 {futCell(x.other)}
                 <td className="dim" style={{ fontSize: 10.5 }}>{x.research.assets ? <>PF <b className={(x.research.profitFactor ?? 0) >= 1 ? 'up' : 'dn'}>{num(x.research.profitFactor, 2)}</b> · {x.research.assets} coins</> : 'not yet'}</td>
-                <td style={{ fontSize: 10.5 }}>{x.stage === 'paper' ? <span className="dim2" title={D ? `Retired automatically if ${D.minTrades}+ shadow trades since approval average a loss with profit factor under ${D.maxProfitFactor}` : ''}>live{demo.get(x.id) ? ` · ${demo.get(x.id).shadow.closed}/${D.minTrades} checked` : ''}</span> : p?.ready ? <Badge s="ok">{s.autoApply ? 'promoting' : 'ready: approve'}</Badge> : <span className="dim">{p?.shadow.closed ?? 0}/{R.minTrades} trades</span>}</td>
+                <td style={{ fontSize: 10.5 }}>{x.stage === 'paper' ? <span className="dim2" title={D ? `Retired automatically if ${D.minTrades}+ shadow trades since approval average a loss with profit factor under ${D.maxProfitFactor}` : ''}>live{demo.get(x.id) ? ` · ${demo.get(x.id).shadow.closed}/${D.minTrades} checked` : ''}</span> : p?.ready ? <Badge s="ok">{s.autoApply ? 'promoting' : 'ready: approve'}</Badge> : p?.path === 'blocked' || p?.path === 'pending' ? <span className="dim2" title={p.why}>{p.path === 'pending' ? 're-checking history' : 'kept out'}</span>
+                  : <span className="dim" title={p?.why}>{p?.shadow.closed ?? 0}/{R.minTrades} trades</span>}</td>
               </tr>);
           })}
           {!s.byStrategy.length && <tr><td colSpan={10} className="dim2">No signals yet. Every strategy is checked on each closed 5m, 15m and 1h bar; rows appear as they fire.</td></tr>}</tbody>
@@ -288,7 +290,7 @@ function ShadowPanel() {
       <div className="note" style={{ padding: '4px 8px' }}>
         Every signal, including blocked ones and strategies not yet allowed to trade, is followed on real closed bars with the backtest's rules
         ({s.costs.style} entry at the signal close, stop first, take-profit only on a trade-through, time stop; {s.venue} fees {pct(s.costs.makerFee, 2, false)} maker / {pct(s.costs.takerFee, 2, false)} taker, {s.costs.slippageBps} bps slippage, {s.venue === 'futures' ? 'Kraken hourly funding' : 'borrow on shorts'}). Nothing is ordered.
-        A research or retired strategy goes live after {R.minTrades}+ shadow trades with profit factor {R.minProfitFactor}+ and a positive average, plus a positive history test across {R.minResearchAssets}+ coins.
+        A research or retired strategy goes live after {R.minTrades}+ shadow trades with profit factor {R.minProfitFactor}+ and a positive average, plus a positive history test across {R.minResearchAssets}+ coins, unless you or the trade review switched it off (then only you can switch it back on) or the year-long test says it loses.
         {D ? <> A trading strategy is retired once {D.minTrades}+ shadow trades since it went live average a loss with profit factor under {D.maxProfitFactor} (unless its history test says it wins).</> : null}
         Auto-apply is <b className={s.autoApply ? 'up' : 'dim'}>{s.autoApply ? 'on: promotions happen by themselves' : 'off: promotions wait for "trade it"'}</b>.
       </div>
