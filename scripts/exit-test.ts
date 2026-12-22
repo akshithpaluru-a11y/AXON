@@ -13,9 +13,11 @@
 // it). Stops, trailing stops and time exits pay the taker fee and slippage; take-profits fill at the target as maker.
 // The trailing stop moves only at bar closes and never uses the fill bar's high (it may have come before the fill).
 // Open longs on a perpetual pay funding: charged at 0.01% per 8 hours, a typical rate, in every exit alike.
-// Judged as the filter was: average R in both halves of the history, then the account with the live caps (20 open, one
-// per coin), with and without the 30% market filter that is live since Dec 16.
-//   bun scripts/exit-test.ts            (--check: also confirm today's exit reproduces the backtester trade for trade)
+// Judged as the filter was: average R in both halves of the history, then the account with the live caps
+// (scripts/lib/account.ts), with and without the 30% market filter that is live since Dec 16.
+// "Today's exit" above was the 4R target. The 6R target has been live since Dec 18; 4R stays the baseline here so the
+// comparison that decided it can be repeated.
+//   bun scripts/exit-test.ts            (--check: also confirm the live exit reproduces the backtester trade for trade)
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,10 +27,10 @@ import { strategyById } from '../server/trading/strategies';
 import { HISTORY_COINS, loadHistory } from '../server/trading/history';
 import { EXEC, SLIPPAGE_BPS, TIME_EXIT } from '../server/trading/exec-config';
 import { afterTimeStop } from '../shared/timeexit';
+import { account, LIVE_CAPS } from './lib/account';
 
 const H = 3_600_000;
 const DB = join(import.meta.dir, '..', 'data', 'axon.db');
-const RISK = 0.0025; // live risk per trade
 const FUNDING_PER_H = 0.0001 / 8; // 0.01% per 8 hours on the position's notional
 const CHECK = process.argv.includes('--check');
 
@@ -45,8 +47,8 @@ function liveParams(id: string): Record<string, number> {
 type Leg = { frac: number; rr: number | null }; // rr: take-profit in R, or null for none
 type Exit = { name: string; legs: Leg[]; through: number; trail: number | null; activateR: number };
 const EXITS: Exit[] = [
-  { name: 'today: target 4R', legs: [{ frac: 1, rr: null }], through: 0, trail: null, activateR: 0 }, // rr from the signal
-  { name: 'target 4R, strict fill', legs: [{ frac: 1, rr: null }], through: 0.001, trail: null, activateR: 0 },
+  { name: 'target 4R (until Dec 18)', legs: [{ frac: 1, rr: 4 }], through: 0, trail: null, activateR: 0 },
+  { name: 'target 4R, strict fill', legs: [{ frac: 1, rr: 4 }], through: 0.001, trail: null, activateR: 0 },
   { name: 'trail 0.67R (~2 ATR)', legs: [{ frac: 1, rr: Infinity }], through: 0, trail: 2 / 3, activateR: 0 },
   { name: 'trail 1R (~3 ATR)', legs: [{ frac: 1, rr: Infinity }], through: 0, trail: 1, activateR: 0 },
   { name: 'trail 1.33R (~4 ATR)', legs: [{ frac: 1, rr: Infinity }], through: 0, trail: 4 / 3, activateR: 0 },
@@ -58,11 +60,13 @@ const EXITS: Exit[] = [
   { name: 'target 6R', legs: [{ frac: 1, rr: 6 }], through: 0, trail: null, activateR: 0 },
   { name: 'target 8R', legs: [{ frac: 1, rr: 8 }], through: 0, trail: null, activateR: 0 },
 ];
+/** The signal's own target, whatever the live settings say: what --check compares with the backtester. */
+const AS_LIVE: Exit = { name: 'as live', legs: [{ frac: 1, rr: null }], through: 0, trail: null, activateR: 0 };
 
 const slip = SLIPPAGE_BPS / 1e4, maker = EXEC.makerFee, taker = EXEC.takerFee;
 const te = TIME_EXIT;
 const pad = te.pad ?? maker + taker + 2 * slip;
-type Trade = { id: string; asset: string; entryT: number; exitT: number; r: number; reasons: string[] };
+type Trade = { id: string; asset: string; entryT: number; exitT: number; r: number; stopFrac: number; reasons: string[] };
 
 /** One coin, one strategy, one exit: the backtester's loop (limit entries, one position at a time) with the exit swapped. */
 function run(id: string, asset: string, b: Candle[], minBars: number, sigs: SignalCache, x: Exit, funding: number): Trade[] {
@@ -106,7 +110,7 @@ function run(id: string, asset: string, b: Candle[], minBars: number, sigs: Sign
         }
       }
       if (p.legs.every((l) => l.r !== null)) {
-        out.push({ id, asset, entryT: p.t, exitT: Math.max(...p.legs.map((l) => l.t)), r: p.legs.reduce((s, l) => s + l.frac * l.r!, 0), reasons: p.legs.map((l) => l.why) });
+        out.push({ id, asset, entryT: p.t, exitT: Math.max(...p.legs.map((l) => l.t)), r: p.legs.reduce((s, l) => s + l.frac * l.r!, 0), stopFrac: p.risk / p.entry, reasons: p.legs.map((l) => l.why) });
         pos = null;
       } else if (x.trail !== null) {
         // trail from the highest high since entry, known at this bar's close; on the fill bar only the close counts
@@ -146,35 +150,19 @@ for (const id of ['breakout_week', 'momentum_24h']) {
   for (const [asset, b] of bars) {
     const sigs: SignalCache = new Array(b.length).fill(null);
     for (let i = s.minBars; i < b.length; i++) sigs[i] = s.evaluate(b.slice(Math.max(0, i + 1 - WINDOW), i + 1), params);
-    if (CHECK) { // today's exit, no funding, must equal the backtester trade for trade
+    if (CHECK) { // the live exit, no funding, must equal the backtester trade for trade
       const ref = backtest(b, s, params, { ...DEFAULT_BT, riskPct: 0.005, maxPositionPct: 0.5 }, 0, b.length, sigs).trades.filter((t) => t.reason !== 'end_of_data' && t.risk);
-      const mine = run(id, asset, b, s.minBars, sigs, EXITS[0], 0);
+      const mine = run(id, asset, b, s.minBars, sigs, AS_LIVE, 0);
       const bad = ref.length !== mine.length || ref.some((t, k) => t.entryT !== mine[k].entryT || t.exitT !== mine[k].exitT || Math.abs(t.pnl / t.risk! - mine[k].r) > 1e-6);
       if (bad) { console.error(`CHECK FAILED ${id} ${asset}: backtester ${ref.length} trades, this script ${mine.length}`); process.exit(1); }
     }
     for (const x of EXITS) all.get(x.name)!.push(...run(id, asset, b, s.minBars, sigs, x, FUNDING_PER_H));
   }
 }
-if (CHECK) console.error('check passed: today\'s exit reproduces the backtester on every coin and strategy');
+if (CHECK) console.error('check passed: the live exit reproduces the backtester on every coin and strategy');
 
 // ---- scoring ---------------------------------------------------------------------------------------------------------
 const avg = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0);
-const growth = (ts: Trade[]) => ts.reduce((e, t) => e * (1 + RISK * t.r), 1) - 1;
-function maxDD(ts: Trade[]) {
-  let eq = 1, peak = 1, dd = 0;
-  for (const t of [...ts].sort((a, b) => a.exitT - b.exitT)) { eq *= 1 + RISK * t.r; peak = Math.max(peak, eq); dd = Math.max(dd, 1 - eq / peak); }
-  return dd;
-}
-/** The live caps: at most `cap` open at once and one per coin, taking trades in entry order. */
-function capped(ts: Trade[], cap: number) {
-  const open: Trade[] = [], took: Trade[] = [];
-  for (const t of [...ts].sort((a, b) => a.entryT - b.entryT)) {
-    for (let i = open.length - 1; i >= 0; i--) if (open[i].exitT <= t.entryT) open.splice(i, 1);
-    if (open.length >= cap || open.some((o) => o.asset === t.asset)) continue;
-    open.push(t); took.push(t);
-  }
-  return took;
-}
 const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
 const rr = (x: number) => `${x >= 0 ? '+' : ''}${x.toFixed(3)}R`;
 const ref = all.get(EXITS[0].name)!.filter((t) => above50(t.entryT - H) !== null);
@@ -186,29 +174,28 @@ console.log(`two strategies x ${bars.size} coins, ${new Date(from).toISOString()
 const rows: Record<string, unknown>[] = [];
 for (const filtered of [true, false]) {
   console.log(`\n${filtered ? 'WITH the 30% market filter (live since Dec 16)' : 'WITHOUT the market filter'}`);
-  console.log(['exit'.padEnd(26), 'trades', ' win%', 'avg win', '  avg R', '1st half', '2nd half', 'breakout', 'momentum', '| cap 20: return', 'max DD', '| cap 12: return', 'max DD'].join('  '));
+  console.log(['exit'.padEnd(26), 'trades', ' win%', 'avg win', '  avg R', '1st half', '2nd half', 'breakout', 'momentum', '| 20 open', 'tie range     ', 'max DD', '| 12 open', 'max DD'].join('  '));
   for (const x of EXITS) {
     const ts = all.get(x.name)!.filter((t) => { const a = above50(t.entryT - H); return a !== null && (!filtered || a >= 0.3); });
     const wins = ts.filter((t) => t.r > 0);
     const h1 = ts.filter((t) => t.entryT < mid), h2 = ts.filter((t) => t.entryT >= mid);
-    const c20 = capped(ts, 20), c12 = capped(ts, 12);
+    const c20 = account(ts, LIVE_CAPS, q), c12 = account(ts, { ...LIVE_CAPS, open: 12 });
     const by = (id: string) => avg(ts.filter((t) => t.id === id).map((t) => t.r));
     const reasons: Record<string, number> = {};
     for (const t of ts) for (const w of t.reasons) reasons[w] = (reasons[w] ?? 0) + 1;
     rows.push({ filtered, exit: x.name, n: ts.length, win: wins.length / ts.length, avgWin: avg(wins.map((t) => t.r)), avgR: avg(ts.map((t) => t.r)),
       h1: avg(h1.map((t) => t.r)), h2: avg(h2.map((t) => t.r)), breakout: by('breakout_week'), momentum: by('momentum_24h'),
-      cap20: { n: c20.length, ret: growth(c20), dd: maxDD(c20), byQ: Object.fromEntries(quarters.map((Q) => [Q, growth(c20.filter((t) => q(t.entryT) === Q))])) },
-      cap12: { n: c12.length, ret: growth(c12), dd: maxDD(c12) }, reasons, best: Math.max(...ts.map((t) => t.r)) });
+      cap20: { n: c20.n, ret: c20.ret, lo: c20.lo, hi: c20.hi, dd: c20.dd, byQ: c20.by }, cap12: { n: c12.n, ret: c12.ret, dd: c12.dd }, reasons, best: Math.max(...ts.map((t) => t.r)) });
     console.log([x.name.padEnd(26), String(ts.length).padStart(6), `${(wins.length / ts.length * 100).toFixed(0)}%`.padStart(5), rr(avg(wins.map((t) => t.r))).padStart(7),
       rr(avg(ts.map((t) => t.r))).padStart(7), rr(avg(h1.map((t) => t.r))).padStart(8), rr(avg(h2.map((t) => t.r))).padStart(8), rr(by('breakout_week')).padStart(8), rr(by('momentum_24h')).padStart(8),
-      '|', pct(growth(c20)).padStart(13), pct(-maxDD(c20)).padStart(6), '|', pct(growth(c12)).padStart(13), pct(-maxDD(c12)).padStart(6)].join('  '));
+      '|', pct(c20.ret).padStart(7), `${pct(c20.lo)} to ${pct(c20.hi)}`.padStart(16), pct(-c20.dd).padStart(6), '|', pct(c12.ret).padStart(7), pct(-c12.dd).padStart(6)].join('  '));
   }
 }
-console.log('\nwith the filter, cap 20: return by quarter');
+console.log('\nwith the filter, cap 20: return by the quarter trades closed in');
 console.log(['exit'.padEnd(26), ...quarters.map((Q) => Q.padStart(7))].join(' '));
-for (const r of rows.filter((r) => r.filtered) as any[]) console.log([r.exit.padEnd(26), ...quarters.map((Q) => pct(r.cap20.byQ[Q]).padStart(7))].join(' '));
-// a few big rally weeks can carry a whole-account result: count the coins where each exit made more R than today's
-console.log('\nwith the filter: coins where the exit made more total R than today\'s (of those with trades)');
+for (const r of rows.filter((r) => r.filtered) as any[]) console.log([r.exit.padEnd(26), ...quarters.map((Q) => pct(r.cap20.byQ[Q] ?? 0).padStart(7))].join(' '));
+// a few big rally weeks can carry a whole-account result: count the coins where each exit made more R than the 4R target
+console.log('\nwith the filter: coins where the exit made more total R than the 4R target (of those with trades)');
 const filt = (ts: Trade[]) => ts.filter((t) => { const a = above50(t.entryT - H); return a !== null && a >= 0.3; });
 const perCoin = (ts: Trade[]) => { const m = new Map<string, number>(); for (const t of ts) m.set(t.asset, (m.get(t.asset) ?? 0) + t.r); return m; };
 const base = perCoin(filt(all.get(EXITS[0].name)!));

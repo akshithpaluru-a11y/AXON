@@ -11,6 +11,7 @@ import type { Candle } from '../shared/types';
 import { backtest, DEFAULT_BT, WINDOW, type BtConfig, type SignalCache } from '../server/trading/backtest';
 import { strategyById } from '../server/trading/strategies';
 import { HISTORY_COINS, loadHistory } from '../server/trading/history';
+import { account, LIVE_CAPS } from './lib/account';
 
 const H = 3_600_000;
 const DB = join(import.meta.dir, '..', 'data', 'axon.db');
@@ -54,7 +55,7 @@ const state = (t: number): State | null => {
 };
 
 // ---- trades ----------------------------------------------------------------------------------------------------
-type T = { id: string; asset: string; entryT: number; exitT: number; r: number; st: State; w?: number };
+type T = { id: string; asset: string; entryT: number; exitT: number; r: number; stopFrac: number; st: State; w?: number };
 const trades: T[] = [];
 const cfg: BtConfig = { ...DEFAULT_BT, riskPct: 0.005, maxPositionPct: 0.5 };
 for (const id of ['breakout_week', 'momentum_24h']) {
@@ -68,7 +69,7 @@ for (const id of ['breakout_week', 'momentum_24h']) {
       if (t.reason === 'end_of_data' || !t.risk) continue;
       const st = state(t.entryT - H); // the signal bar: the last bar closed when the entry went in
       if (!st) { skipped++; continue; }
-      trades.push({ id, asset, entryT: t.entryT, exitT: t.exitT, r: t.pnl / t.risk, st });
+      trades.push({ id, asset, entryT: t.entryT, exitT: t.exitT, r: t.pnl / t.risk, stopFrac: t.risk / (t.entry * t.qty), st });
     }
   }
   console.error(`${id}: params ${JSON.stringify(params)}; ${skipped} early trades without 50 days of market history left out`);
@@ -121,6 +122,7 @@ const FILTERS: { name: string; ok: (s: State) => boolean; half?: boolean }[] = [
 const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
 const rr = (x: number) => `${x >= 0 ? '+' : ''}${x.toFixed(3)}R`;
 console.log(`${trades.length} trades, ${new Date(from).toISOString().slice(0, 10)} to ${new Date(to).toISOString().slice(0, 10)}, split at ${new Date(mid).toISOString().slice(0, 10)}`);
+console.log('return and max DD here compound every trade in turn, with no limits: good for ranking filters, not an account return (see the capped tables below)');
 console.log(['filter'.padEnd(28), 'kept', 'avgR kept', 'avgR skipped', '1st half', '2nd half', 'return', 'max DD', 'random beats'].join(' | '));
 const rows: Record<string, unknown>[] = [];
 for (const f of FILTERS) {
@@ -160,20 +162,14 @@ for (const f of FILTERS) {
   }
   console.log(f.name.padEnd(28), pct(-dd).padStart(6), day(from), '->', day(low), '->', rec ? day(rec) : 'not yet');
 }
-// the same, with the live cap on open positions (20 open; 12 same-side in coins moving together, which in a falling
-// market is nearly all of them, so 12 is the realistic ceiling for long-only)
-for (const cap of [20, 12]) {
-  console.log(`\nwith at most ${cap} open at once: return, max DD, then return by quarter`);
+// what an account with the live limits would have made (20 open; 12 same-side in coins moving together, which in a
+// falling market is nearly all of them, so 12 is the realistic ceiling for long-only)
+for (const open of [20, 12]) {
+  console.log(`\nthe account with the live limits and at most ${open} open: trades, return, range over tie orders, max DD, then return by the quarter trades closed in`);
   for (const f of FILTERS) {
-    const src = f.half ? trades.map((t) => ({ ...t, w: f.ok(t.st) ? 1 : 0.5 })) : trades.filter((t) => f.ok(t.st));
-    const open: T[] = [], took: T[] = [];
-    for (const t of src) { // src is in entry order
-      for (let i = open.length - 1; i >= 0; i--) if (open[i].exitT <= t.entryT) open.splice(i, 1);
-      if (open.length >= cap || open.some((o) => o.asset === t.asset)) continue;
-      open.push(t); took.push(t);
-    }
-    console.log(f.name.padEnd(28), String(took.length).padStart(4), pct(growth(took)).padStart(7), pct(-maxDD(took)).padStart(7), '|',
-      quarters.map((Q) => pct(growth(took.filter((t) => q(t.entryT) === Q))).padStart(7)).join(' '));
+    const a = account(f.half ? trades.map((t) => ({ ...t, w: f.ok(t.st) ? 1 : 0.5 })) : trades.filter((t) => f.ok(t.st)), { ...LIVE_CAPS, open }, q);
+    console.log(f.name.padEnd(28), String(a.n).padStart(4), pct(a.ret).padStart(7), `${pct(a.lo)} to ${pct(a.hi)}`.padStart(17), pct(-a.dd).padStart(7), '|',
+      quarters.map((Q) => pct(a.by[Q] ?? 0).padStart(7)).join(' '));
   }
 }
 // today's market under each filter
