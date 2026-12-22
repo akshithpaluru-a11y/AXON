@@ -24,24 +24,28 @@
 import type { Mode, Trade } from '../../shared/types';
 import { getDb, audit, getSetting, setSetting, j, pj } from '../core/db';
 import { Bus, isDemo, log, now, uid, round } from '../core/util';
-import { instrumentById, primaryId } from '../core/registry';
+import { ASSET_IDS, instrumentById, primaryId } from '../core/registry';
 import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
 import { EXEC, borrowFee, ROUND_TRIP_COST, TIME_EXIT } from './exec-config';
 import { afterTimeStop } from '../../shared/timeexit';
 import { sizeMultiplier } from './adaptive';
 import { evidenceSizeCap, fundingSum } from './shadow';
+import { places, volumeTilt } from './volume-tilt';
+import { bars } from '../analytics/bars';
 import { entryTtlMs, strategyBarMs } from './strategies';
 import { DEFAULT_POLICY, evaluateRisk, type OrderIntent, type RiskDecision, type RiskPolicy } from './risk';
 
 
 /** Bet size for a strategy: its adaptive multiplier (shrinks after losses), capped further when research evidence says
- *  the strategy loses after costs. Both are ≤ 1, so the risk gate's size can only shrink. */
-function betSize(strategyId: string | undefined): { sizeMult: number; sizeReason?: string } {
+ *  the strategy loses after costs, then halved for a buy outside the ten most traded coins (volume-tilt.ts). All are ≤ 1,
+ *  so the risk gate's size can only shrink. */
+function betSize(strategyId: string | undefined, asset: string, side: 'buy' | 'sell'): { sizeMult: number; sizeReason?: string } {
   if (!strategyId) return { sizeMult: 1 };
   const adaptive = sizeMultiplier(strategyId);
   const ev = evidenceSizeCap(strategyId);
-  return ev.cap < adaptive ? { sizeMult: ev.cap, sizeReason: ev.reason ?? undefined } : { sizeMult: adaptive };
+  const tilt = volumeTilt(asset, side, side === 'buy' ? places(now(), ASSET_IDS, bars) : null);
+  return { sizeMult: Math.min(ev.cap, adaptive) * tilt.mult, sizeReason: [ev.cap < adaptive ? ev.reason : null, tilt.reason].filter(Boolean).join('; ') || undefined };
 }
 
 export const PAPER_CONFIG = {
@@ -201,7 +205,7 @@ class PaperEngine {
       positions: [...[...this.positions.values()].map((p) => ({ asset: p.asset, instrumentId: p.instrument, notional: (this.markPrice(p.instrument, p.side) ?? p.entry_price) * p.qty, short: p.side === 'short' })), ...reserved],
       workingOrders: this.working.size, ordersLastHour, seenClientOrderIds: seen, lastExitAt: this.lastExitAt, strategyApproved: req.strategyApproved,
       venueLive: hub.venueHealthy('coinbase'), book: hub.books.get(intent.instrumentId) ?? null, correlations: req.correlations,
-      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, ...(req.operator ? { operator: true, operatorRiskPct: req.operator.riskPct } : betSize(intent.strategyId)), borrowFeeRate: EXEC.borrowFeePer4h,
+      feeRate: PAPER_CONFIG.takerFee, makerFeeRate: PAPER_CONFIG.makerFee, ...(req.operator ? { operator: true, operatorRiskPct: req.operator.riskPct } : betSize(intent.strategyId, intent.asset, intent.side)), borrowFeeRate: EXEC.borrowFeePer4h,
     }, this.policy);
     const decisionId = uid('rd');
     db.query('INSERT INTO risk_decisions (id, ts, client_order_id, approved, checks, policy_version, mode) VALUES (?,?,?,?,?,?,?)').run(decisionId, now(), intent.clientOrderId, decision.approved ? 1 : 0, j(decision.checks), this.policyVersion, this.mode);

@@ -4,7 +4,10 @@
 // +0.25R (the trades it skipped averaged -0.11R), in both halves of the history. With the live
 // limits on open positions and exposure it took the two-year return from +18% to +51% and the worst drawdown from 17% to
 // 15% (re-run Dec 22; the figures first noted here ignored the exposure limits). The cost: it is slow to switch back on
-// after a fall, so it misses the first part of a rebound.
+// after a fall, so it misses the first part of a rebound. Older years back it only weakly: on lists of the 40 most traded
+// coins of the day (scripts/old-years-test.ts, Dec 22) the buys it holds back did worse than the others by 0.07R a trade in
+// 2018-20, 0.03R in 2020-24 and 0.37R in 2025-26, and on AXON's own coins in 2020-24 there was no difference. It stays
+// because on AXON's own coins the account's worst drop was smaller with it in both 2020-24 and 2025-26.
 //
 // Breadth is measured as in that test: each coin's last hourly close against the average of its last 1,200 hourly
 // closes (50 days), on the long history (data/history.db) topped up with the bars in memory. Since Dec 17 the memory
@@ -22,8 +25,9 @@
 // in weak ones, though much of that gain came from a few crash days. The split was noticed after looking at
 // results, so it is a lead with a natural cutoff, not proof. It is about this strategy, not shorts in general: of the
 // three other hourly shorts, only mean_reversion_bb_short_1h did better in weak markets; the other two did worse there.
-// With the pause the whole account made +98% in the replay against +51% with the shorts always on, and its worst drop was
-// a little smaller (scripts/improve-test.ts; the same two years, so it shows the size, not fresh proof). At any time
+// With the pause the whole account made about +95% in the replay of those two years against +51% with the shorts always on,
+// at full bets, and about +40% at the bets it really places (adaptive.ts). In 2020-24 the held-back shorts also did worse on
+// AXON's coins, but not on the wider list (scripts/old-years-test.ts). At any time
 // strategies therefore open longs or shorts, not both, unless breadth is unknown (then neither is gated, as before).
 import type { Candle } from '../../shared/types';
 import type { Timeframe } from '../../shared/timeframes';

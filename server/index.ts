@@ -20,6 +20,7 @@ import { startKrakenFutures, perps } from './adapters/krakenfut';
 import { startMacro, macro } from './adapters/macro';
 import { seedBars, startBarLoop, deepenHourly, bars, BAR_TFS } from './analytics/bars';
 import { forgetBreadth } from './trading/market-gate';
+import { forgetPlaces } from './trading/volume-tilt';
 import { seedMinuteStores, reconcileMinutes } from './market/candles';
 import { startHeatmapRecorder } from './market/flow';
 import { startAlerts } from './market/alerts';
@@ -153,7 +154,7 @@ async function main() {
     boot.run('bars', async () => {
       const n = await seedBars();
       startBarLoop();
-      void deepenHourly().then(forgetBreadth); // the market filter's 50-day average, from memory (bars.ts)
+      void deepenHourly().then(() => { forgetBreadth(); forgetPlaces(); }); // the market filter's 50-day average and the most traded coins, from memory (bars.ts)
       // every coin x timeframe must load; the old "n >= 60 of 64" dated from 16 coins and passed with 100 of 160 missing
       const want = ASSET_IDS.length * BAR_TFS.length;
       const hourly = ASSET_IDS.filter((a) => bars(a, '1h').length > 0).length;
