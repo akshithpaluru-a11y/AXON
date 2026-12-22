@@ -12,13 +12,13 @@ const sizeFor = (id: string) => {
   const adaptive = sizeMultiplier(id), ev = evidenceSizeCap(id);
   return ev.cap < adaptive ? { size: ev.cap, sizeReason: ev.reason } : { size: adaptive, sizeReason: ev.reason };
 };
-import { STRATEGIES } from '../trading/strategies';
+import { STRATEGIES, strategyById } from '../trading/strategies';
 import { SCORE_THRESHOLD, evalStats, A03 } from '../agents/trading-agents';
 import { setupsSince, recentRate, longRunRate } from '../trading/setups';
 import { bars } from '../analytics/bars';
 import { hub } from '../market/hub';
 import { ASSETS, ASSET_IDS } from '../core/registry';
-import { marketBreadth, MARKET_GATE } from '../trading/market-gate';
+import { marketBreadth, gateEntry, MARKET_GATE } from '../trading/market-gate';
 import { shadowStats, evidenceSizeCap, promotionStatus, demotionStatus, DEEP_RULES_USE, gateRecord } from '../trading/shadow';
 import { readDeepEvidence, deepResult, DEEP_RULES } from '../trading/deep-evidence';
 import { historyCoverage } from '../trading/history';
@@ -229,7 +229,7 @@ get('/bot/today', (_r, _p, url) => {
   const t = now();
   const since = qn(url, 'since', t - 24 * 3600_000, t - 7 * 86_400_000, t);
   const tz = qn(url, 'tz', 0, -840, 840);
-  const live = listStrategies().filter((s) => s.stage === 'paper').map((s) => ({ id: s.id, tf: s.tf, params: s.params ?? null }));
+  const live = listStrategies().filter((s) => s.stage === 'paper').map((s) => ({ id: s.id, tf: s.tf, params: s.params ?? null, direction: strategyById.get(s.id)?.direction ?? 'long' }));
   const coins: string[] = A03.cfg.assets ?? ASSETS.map((a) => a.id);
   const price = (id: string) => hub.tickers.get(id)?.last ?? null;
   const tfs = [...new Set(live.map((s) => s.tf))];
@@ -240,7 +240,7 @@ get('/bot/today', (_r, _p, url) => {
     setups: setupsSince(since, price),
     recent: recentRate(live, coins, bars, 30, tz),
     longRun: longRunRate(live),
-    market: (() => { const b = marketBreadth(t, ASSET_IDS, bars); return { open: b.open, above50: b.above50, coins: b.n, up: b.up, barT: b.barT, needs: MARKET_GATE.minAbove50, reason: b.reason, asOf: b.asOf ?? null }; })(),
+    market: (() => { const b = marketBreadth(t, ASSET_IDS, bars); return { open: b.open, shorts: gateEntry('short', b).ok, above50: b.above50, coins: b.n, up: b.up, barT: b.barT, needs: MARKET_GATE.minAbove50, reason: b.reason, asOf: b.asOf ?? null }; })(),
     // the gate's scorecard; riskPct and equity let the page put R in dollars at today's bet size
     gate: (() => { const g = gateRecord(price); return g ? { ...g, riskPct: paper.policy?.riskPerTradePct ?? null, equity: paper.equity().equity } : null; })(),
   };

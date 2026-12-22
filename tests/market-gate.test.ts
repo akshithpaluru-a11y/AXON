@@ -1,5 +1,5 @@
 // The market breadth gate (market-gate.ts): strategies open new longs only while at least 30% of the coins close above
-// their 50-day average, measured on the long history topped up with the bars in memory. When breadth can't be measured
+// their 50-day average, and new shorts only while fewer do. Breadth is measured on the long history topped up with the bars in memory. When breadth can't be measured
 // the last full reading stands in for up to 6 hours, then the gate opens. Signals it holds back are tagged, and they
 // don't count toward retiring a strategy.
 import { beforeAll, describe, expect, test } from 'bun:test';
@@ -35,7 +35,7 @@ describe('measuring breadth', () => {
     expect(b.open).toBe(true);
   });
 
-  test('under 30% of coins above: longs are held back, shorts are not', () => {
+  test('under 30% of coins above: longs are held back, shorts may open', () => {
     const m = market(20, 5);
     const b = measureBreadth(END, m.coins, m.live, m.load);
     expect(b.above50).toBeCloseTo(0.25, 10);
@@ -43,12 +43,17 @@ describe('measuring breadth', () => {
     const long = gateEntry('long', b);
     expect(long.ok).toBe(false);
     expect(long.reason).toBe('market_breadth: 25% of 20 coins above their 50-day average (needs 30%)');
-    expect(gateEntry('short', b).ok).toBe(true);
+    expect(gateEntry('short', b)).toEqual({ ok: true, reason: '25% of 20 coins above their 50-day average (shorts need under 30%)' });
   });
 
-  test('exactly 30% is enough', () => {
-    const m = market(20, 6);
-    expect(measureBreadth(END, m.coins, m.live, m.load).open).toBe(true);
+  test('30% or more above: shorts are held back, longs may open (Dec 22)', () => {
+    for (const up of [6, 13]) { // exactly 30%, and well over
+      const m = market(20, up);
+      const b = measureBreadth(END, m.coins, m.live, m.load);
+      expect(b.open).toBe(true);
+      expect(gateEntry('long', b).ok).toBe(true);
+      expect(gateEntry('short', b)).toEqual({ ok: false, reason: `market_breadth: ${up * 5}% of 20 coins above their 50-day average (shorts need under 30%)` });
+    }
   });
 
   test('too few coins with 50 days of bars: unknown, and the gate stays open', () => {
@@ -57,6 +62,7 @@ describe('measuring breadth', () => {
     expect(b.above50).toBeNull();
     expect(b.open).toBe(true);
     expect(gateEntry('long', b).ok).toBe(true);
+    expect(gateEntry('short', b).ok).toBe(true); // nothing is known to hold a short back either
     expect(b.reason).toContain('unknown');
   });
 
@@ -180,6 +186,15 @@ describe('after a restart, the last full reading stands in (Dec 21)', () => {
     expect(b.asOf).toBeUndefined();
     expect(b.open).toBe(true);
     expect(b.above50).toBe(1);
+  });
+  test('a short signal in the minute after a restart in a healthy market is held back too', () => {
+    const mem = memory(), healthy = market(12, 9);
+    forgetBreadth();
+    marketBreadth(END + H + 5_000, healthy.coins, healthy.live, healthy.load, mem);
+    forgetBreadth();
+    const g = gateEntry('short', marketBreadth(END + 2 * H + 5_000, healthy.coins, none, none, mem));
+    expect(g.ok).toBe(false);
+    expect(g.reason).toMatch(/^market_breadth: 75% of 12 coins above their 50-day average \(shorts need under 30%\) at the last full reading/);
   });
   test(`after ${MARKET_GATE.lastKnownMs / H} hours without a reading the gate opens, as before`, () => {
     const mem = memory();

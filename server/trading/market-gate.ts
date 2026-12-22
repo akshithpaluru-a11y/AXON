@@ -1,19 +1,30 @@
 // Market breadth gate. The two live strategies buy upside breaks on hourly bars, and they lose money when the market as
 // a whole is falling. scripts/market-filter-test.ts (Dec 15 2026) replayed both over two years of every traded coin:
 // buying only while at least 30% of the coins close above their 50-day average lifted the average trade from +0.12R to
-// +0.25R (the trades it skipped averaged -0.11R), in both halves of the history. With the live cap of 20 open positions
-// it took the two-year return from +52% to +84% and the worst drawdown from 22% to 19%. The cost: it is slow to switch
-// back on after a fall, so it misses the first part of a rebound.
+// +0.25R (the trades it skipped averaged -0.11R), in both halves of the history. With the live
+// limits on open positions and exposure it took the two-year return from +18% to +51% and the worst drawdown from 17% to
+// 15% (re-run Dec 22; the figures first noted here ignored the exposure limits). The cost: it is slow to switch back on
+// after a fall, so it misses the first part of a rebound.
 //
 // Breadth is measured as in that test: each coin's last hourly close against the average of its last 1,200 hourly
 // closes (50 days), on the long history (data/history.db) topped up with the bars in memory. Since Dec 17 the memory
 // alone holds 1,250 hourly bars a coin (bars.ts), so the gate no longer needs the file: it went missing that night and
-// the gate sat open for hours. It gates new long entries from strategies only; shorts and operator trades are not
-// gated. When breadth can't be measured (fewer than 10 coins with 50 days of bars, say in the first minute after boot)
-// the last full reading stands in for up to 6 hours: breadth moves slowly, and until Dec 21 every restart left the gate
-// open for the minute or so it took to deepen the hourly bars, so a long signal at that hour's close went through a
-// closed gate. The reading is kept in the settings table, so it survives the restart. With no reading that recent the
-// gate stays open, says so on the BOT page, and logs a warning each hour: the bot then runs as before.
+// the gate sat open for hours. Operator trades are never gated. When breadth can't be measured (fewer than 10 coins with
+// 50 days of bars, say in the first minute after boot) the last full reading stands in for up to 6 hours: breadth moves
+// slowly, and until Dec 21 every restart left the gate open for the minute or so it took to deepen the hourly bars, so a
+// long signal at that hour's close went through a closed gate. The reading is kept in the settings table, so it survives
+// the restart. With no reading that recent the gate stays open, says so on the BOT page, and logs a warning each hour:
+// the bot then runs as before.
+//
+// Shorts follow the opposite rule since Dec 22 2026: strategies open new ones only while FEWER than 30% of the coins are
+// above their average. scripts/short-filter-test.ts replayed the one live short (failed_breakout_1h) over the same two
+// years: it broke even overall, but lost 0.09R a trade in healthy markets (7 of 8 quarters, both halves) and made 0.10R
+// in weak ones, though much of that gain came from a few crash days. The split was noticed after looking at
+// results, so it is a lead with a natural cutoff, not proof. It is about this strategy, not shorts in general: of the
+// three other hourly shorts, only mean_reversion_bb_short_1h did better in weak markets; the other two did worse there.
+// With the pause the whole account made +98% in the replay against +51% with the shorts always on, and its worst drop was
+// a little smaller (scripts/improve-test.ts; the same two years, so it shows the size, not fresh proof). At any time
+// strategies therefore open longs or shorts, not both, unless breadth is unknown (then neither is gated, as before).
 import type { Candle } from '../../shared/types';
 import type { Timeframe } from '../../shared/timeframes';
 import { mergeCandles } from '../../shared/candles';
@@ -42,7 +53,7 @@ export interface Breadth {
   /** coins measured, and the ones above */
   n: number;
   up: string[];
-  /** whether strategies may open new longs */
+  /** whether strategies may open new longs; new shorts are allowed when they may not, or when breadth is unknown (gateEntry) */
   open: boolean;
   reason: string;
   /** set when the last full reading (for the hourly bar opening at asOf) stands in for one that couldn't be taken */
@@ -138,8 +149,10 @@ export function marketBreadth(t: number, coins: string[], liveBars: LiveBars, lo
  *  the first seconds after a restart does not keep the gate open for its 5 minutes. */
 export function forgetBreadth() { cache = null; }
 
-/** May a strategy open this trade? Only longs are gated. */
+/** May a strategy open this trade? Longs need a healthy market, shorts a weak one; an unknown one holds back neither. */
 export function gateEntry(direction: 'long' | 'short', b: Breadth): { ok: boolean; reason: string } {
-  if (direction === 'short') return { ok: true, reason: 'shorts are not gated' };
-  return b.open ? { ok: true, reason: b.reason } : { ok: false, reason: `market_breadth: ${b.reason}` };
+  const short = direction === 'short';
+  const ok = b.above50 == null || (short ? !b.open : b.open);
+  const reason = short ? b.reason.replace(/\(needs (\d+%)\)/, '(shorts need under $1)') : b.reason;
+  return { ok, reason: ok ? reason : `market_breadth: ${reason}` };
 }

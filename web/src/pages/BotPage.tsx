@@ -132,7 +132,7 @@ export function BotPage() {
 
       <div className="panel" style={{ flex: 'none' }}>
         <div className="ph"><span className="ttl">Strategies · per-trade review ({d.review.version})</span><div className="sp">
-          <label style={{ display: 'flex', gap: 5, alignItems: 'center', cursor: 'pointer' }} title="When on, parameter improvements that clear the evidence bar are applied immediately instead of waiting for your approval.">
+          <label style={{ display: 'flex', gap: 5, alignItems: 'center', cursor: 'pointer' }} title="When on, parameter improvements that clear the evidence bar are applied immediately instead of waiting for your approval, except on a strategy that is trading: research finds them on one coin at a time, so those wait here for you.">
             <input type="checkbox" checked={d.review.autoApply} onChange={(e) => void post('/bot/auto-apply', { on: e.target.checked }).then(reload)} /> auto-apply improvements
           </label>
         </div></div>
@@ -150,7 +150,7 @@ export function BotPage() {
               <td style={{ whiteSpace: 'normal', maxWidth: 260, fontSize: 10.5 }}>{st.lastReview ? <><Badge s={VERDICT[st.lastReview.verdict].s}>{VERDICT[st.lastReview.verdict].label}</Badge> <span className="dim">{st.lastReview.reasons.join('; ')}</span></> : <span className="dim2">no trades yet</span>}</td>
               <td style={{ whiteSpace: 'normal', maxWidth: 200, fontSize: 10.5 }} className={st.atRisk.length ? 'warn' : 'dim2'}>{st.atRisk.length ? st.atRisk.join('; ') : `${st.robust ? '' : `${st.versionRecord.consecLosses} loss streak · `}${st.versionRecord.trades}/${st.judgeAt ?? d.review.rules.minTrades} trades to judge`}</td>
               <td className="nowrap">
-                {st.pendingProposals.map((p: any) => <span key={p.id} style={{ marginRight: 6 }} title={JSON.stringify(p.params)}><button onClick={() => void post(`/research/proposals/${p.id}/approve`, { note: 'approved on BOT' }).then(reload)}>apply improvement</button><button onClick={() => void post(`/research/proposals/${p.id}/reject`, { note: 'rejected on BOT' }).then(reload)}>✕</button></span>)}
+                {st.pendingProposals.map((p: any) => <span key={p.id} style={{ marginRight: 6 }} title={`${JSON.stringify(p.params)}${p.evidence?.asset ? `. Found on ${p.evidence.asset} alone; it would apply to every coin.` : ''}`}><button onClick={() => void post(`/research/proposals/${p.id}/approve`, { note: 'approved on BOT' }).then(reload)}>{p.evidence?.asset ? `apply (found on ${p.evidence.asset})` : 'apply improvement'}</button><button onClick={() => void post(`/research/proposals/${p.id}/reject`, { note: 'rejected on BOT' }).then(reload)}>✕</button></span>)}
                 {st.stage === 'research' ? <button title="Not yet through the walk-forward test. Trading it now skips that evidence bar." onClick={() => { if (confirm(`Start paper-trading ${st.id}? It has not passed the walk-forward test yet.`)) act(st.id, 'reactivate'); }}>trade it</button>
                   : st.stage === 'retired' ? <button title="Starts a fresh judging window: earlier trades stop counting toward the streak and sample rules (the all-time loss cap still applies)." onClick={() => act(st.id, 'reactivate')}>reactivate</button> : <button className="danger" onClick={() => { if (confirm(`Retire ${st.id}? It stops opening new trades until you reactivate it.`)) act(st.id, 'retire'); }}>retire</button>}
               </td>
@@ -333,8 +333,8 @@ function Readiness({ d }: { d: any }) {
 /** The market-breadth skip reason in a few words (the pause note above the table explains it; the full text is the
  *  cell's tooltip). Any other reason is shown as it is. */
 const shortWhy = (r: string) => {
-  const m = r.match(/^market too weak: (\d+%) of \d+ coins above their 50-day average \(needs (\d+%)\)/);
-  return m ? <span className="nowrap">market pause <span className="dim2">({m[1]} up, needs {m[2]})</span></span> : r;
+  const m = r.match(/^market too (?:weak|strong to short): (\d+%) of \d+ coins above their 50-day average \((needs|shorts need under) (\d+%)\)/);
+  return m ? <span className="nowrap">market pause <span className="dim2">({m[1]} up, {m[2]} {m[3]})</span></span> : r;
 };
 
 /** Today's setups from the live strategies, what became of each and why, and how often they fire. Times are your local time. */
@@ -362,14 +362,15 @@ function TodayPanel() {
     if (sh.status === 'closed') return <><b className={cls(sh.r)}>{R_(sh.r)}</b> <span className="dim2">{String(sh.exitReason ?? '').replace(/_/g, ' ')}</span></>;
     return sh.r != null ? <><b className={cls(sh.r)}>{R_(sh.r)}</b> <span className="dim2">now</span></> : <span className="dim2">open</span>;
   };
+  const shorting = d.live.some((s: any) => s.direction === 'short'), buying = d.live.some((s: any) => s.direction !== 'short');
   return (
     <div className="panel" style={{ flex: 'none' }}>
       <div className="ph"><span className="ttl" title="every signal the live strategies fired since midnight your time, and what became of it">Today · setups and what happened</span>
-        <MarketGate m={d.market} />
+        <MarketGate m={d.market} shorting={shorting} />
         <div className="sp dim2" title={`live strategies: ${ids}; times are your local time`}>{d.coins} coins · checked {hm(d.lastCheck)} · next {hm(d.nextCheck)}</div></div>
       {d.market && !d.market.open ? (
         <div className="dim" style={{ padding: '7px 12px', fontSize: 11.5, lineHeight: 1.5, borderBottom: '1px solid var(--line, #1c232c)' }}>
-          <b style={{ color: '#fff' }}>New buys are paused.</b> Only {pct(d.market.above50, 0, false)} of the coins are above their 50-day average{d.market.asOf != null ? ' at the last full reading (the hourly bars are still loading)' : ''}, and the bot buys again once {pct(d.market.needs, 0, false)} are.
+          <b style={{ color: '#fff' }}>New buys are paused.</b> Only {pct(d.market.above50, 0, false)} of the coins are above their 50-day average{d.market.asOf != null ? ' at the last full reading (the hourly bars are still loading)' : ''}, and the bot buys again once {pct(d.market.needs, 0, false)} are.{shorting ? ' Until then it may still short.' : ''}{' '}
           Setups still show below and are followed as if taken, so you can see what the pause skipped. Open trades are managed as usual.
         </div>
       ) : null}
@@ -390,8 +391,8 @@ function TodayPanel() {
             </table>
           ) : (
             <div className="dim" style={{ padding: '10px 12px', fontSize: 11.5, lineHeight: 1.5 }}>
-              <b style={{ color: '#fff' }}>No setups yet today.</b> The bot checked all {d.coins} coins at every hourly close and none met the rules of {ids}.
-              These strategies only buy strong upside breaks, so on falling or sideways days there may be none. Nothing is wrong when this is empty; the chart shows how uneven it is.
+              <b style={{ color: '#fff' }}>No setups yet today.</b> The bot checked all {d.coins} coins at every hourly close and none met the rules of {ids}.{' '}
+              {buying && shorting ? 'They wait for strong upside breaks to buy and for failed ones to short' : shorting ? 'They wait for failed upside breaks to short' : 'They only buy strong upside breaks'}, so on quiet days there may be none. Nothing is wrong when this is empty; the chart shows how uneven it is.
             </div>
           )}
         </div>
@@ -445,17 +446,17 @@ function GateRecord({ g }: { g: any }) {
   );
 }
 
-/** The market breadth gate: the live strategies only buy while enough coins are above their 50-day average. */
-function MarketGate({ m }: { m: any }) {
+/** The market breadth gate: the live strategies only buy while enough coins are above their 50-day average, and only short while too few are. */
+function MarketGate({ m, shorting }: { m: any; shorting: boolean }) {
   if (!m) return null;
-  const tip = `${m.reason}. The live strategies buy breakouts, and over two years of tests they lost money when most coins were below their 50-day average, so new buys wait until at least ${pct(m.needs, 0, false)} are above it. Measured at every hourly close.${m.up?.length ? ` ${m.asOf != null ? 'Above at the last reading' : 'Above now'}: ${m.up.join(', ')}.` : ''}`;
+  const tip = `${m.reason}. The live strategies buy breakouts, and over two years of tests they lost money when most coins were below their 50-day average, so new buys wait until at least ${pct(m.needs, 0, false)} are above it.${shorting ? ' Shorts are the other way round: they lost money in healthy markets, so new ones only open while fewer than that are above it.' : ''} Measured at every hourly close.${m.up?.length ? ` ${m.asOf != null ? 'Above at the last reading' : 'Above now'}: ${m.up.join(', ')}.` : ''}`;
   const box = { marginLeft: 10, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, whiteSpace: 'nowrap', flex: 'none' } as const;
   if (m.above50 == null) return <span className="dim2" style={box} title={tip}>market filter: no data</span>;
   // when paused, the note under the header says why; when buying, the reading fits beside the badge
   return (
     <span style={box} title={tip}>
       <Badge s={m.open ? 'ok' : 'blocked'}>{m.open ? 'BUYING' : 'BUYS PAUSED'}</Badge>
-      {m.open ? <span className="dim2">{pct(m.above50, 0, false)} above 50d{m.asOf != null ? ' · last reading' : ''}</span> : null}
+      {m.open ? <span className="dim2">{pct(m.above50, 0, false)} above 50d{m.asOf != null ? ' · last reading' : ''}{shorting && !m.shorts ? ' · shorts paused' : ''}</span> : null}
     </span>
   );
 }

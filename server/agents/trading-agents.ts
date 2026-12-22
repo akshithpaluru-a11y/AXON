@@ -13,7 +13,7 @@ import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
 import { WINDOW } from '../trading/backtest';
 import { paper, paperBus, PAPER_CONFIG } from '../trading/paper';
-import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, decideProposal, setStrategyStage, researchRestUntil, paramCooldownActive, type StrategyRow } from '../trading/research';
+import { listStrategies, paperApproved, runResearch, saveBacktest, createProposal, autoDecide, setStrategyStage, researchRestUntil, paramCooldownActive, type StrategyRow } from '../trading/research';
 import { openShadow, markShadow, advanceShadows, promotionStatus, demotionStatus, pooledResearch, backfillFuturesScores } from '../trading/shadow';
 import { maybeRefreshDeep } from '../trading/deep-refresh';
 import { recentNews } from './news';
@@ -23,10 +23,10 @@ import { tfMs } from '../../shared/timeframes';
 import { signalTiming, lateGraceMs } from '../trading/late-signal';
 import { marketBreadth, gateEntry, MARKET_GATE } from '../trading/market-gate';
 
-export const SCORING_VERSION = 'orch-v3';
+export const SCORING_VERSION = 'orch-v4';
 export const SCORE_THRESHOLD = 60;
 export const SCORING_RULES = [
-  `market breadth (longs only): HOLD BACK unless ${MARKET_GATE.minAbove50 * 100}% of coins close above their 50-day average (market_breadth)`,
+  `market breadth: HOLD BACK longs unless ${MARKET_GATE.minAbove50 * 100}% of coins close above their 50-day average, and shorts unless fewer do (market_breadth)`,
   'base 50',
   '+15 strategy regime matches current trend regime; otherwise REJECT (regime_mismatch)',
   '+10 multi-timeframe trend aligned with the trade (up for longs, down for shorts); -15 aligned against it',
@@ -127,8 +127,9 @@ const NOTE_EVERY_MS = 12 * 3_600_000;
 const lastNote = new Map<string, number>();
 let researchBusy = false;
 
-/** Walk-forward one strategy on one coin; save it, propose (and with auto-apply, apply) better parameters when the
- *  evidence bar is met and the strategy is out of its parameter cooldown. null when the coin has too little history. */
+/** Walk-forward one strategy on one coin; save it, propose (and with auto-apply, apply, unless the strategy is trading:
+ *  see selfTunes) better parameters when the evidence bar is met and the strategy is out of its parameter cooldown. null
+ *  when the coin has too little history. */
 async function researchPair(s: StrategyRow, a: string, auto: boolean) {
   const def = strategyById.get(s.id)!;
   const inst = primaryId(a);
@@ -143,7 +144,7 @@ async function researchPair(s: StrategyRow, a: string, auto: boolean) {
   const changed = lastParams && JSON.stringify(lastParams) !== JSON.stringify(s.params);
   if (changed && s.stage !== 'retired' && oos.trades >= 20 && oos.expectancy > 0 && oos.profitFactor > 1.1 && oos.bootstrap?.p05 > -0.05 && !paramCooldownActive(s.id)) {
     proposal = createProposal('A08-research', s.id, 'params_update', lastParams, { backtestId: btId, asset: a, oos, combosTried: wf.combosTried, note: 'Past performance does not guarantee future results.' });
-    if (proposal && auto) { decideProposal(proposal, true, 'A08-research (auto-apply on)', 'walk-forward evidence bar met'); applied = true; }
+    applied = autoDecide(proposal, s.id, auto, 'A08-research', 'walk-forward evidence bar met');
   }
   const key = `${s.id}|${a}`;
   if (now() - (lastNote.get(key) ?? 0) >= NOTE_EVERY_MS) {
@@ -156,7 +157,8 @@ async function researchPair(s: StrategyRow, a: string, auto: boolean) {
 /** Research engine v3: every coin the quant agent trades, strategy by strategy (one strategy across all coins, then the
  *  next), so each strategy's pooled cross-coin result fills in quickly, in batches of RESEARCH_BATCH_MS per cycle. Every
  *  cycle also checks whether a research or retired strategy has earned promotion (shadow + walk-forward evidence, see
- *  PROMOTION_RULES). With auto-apply on, improvements that clear the evidence bar are applied immediately (at most one
+ *  PROMOTION_RULES). With auto-apply on, promotions, and new parameters for
+ *  strategies that aren't trading, are applied immediately once they clear the evidence bar (at most one
  *  parameter change per strategy per PARAM_COOLDOWN_MS); otherwise they wait on BOT for approval. Walk-forwards run
  *  under a CPU budget (RESEARCH_DUTY), so a slow machine researches less often, not the bot less. */
 export const A08 = register({
@@ -225,7 +227,7 @@ export const A08 = register({
     return {
       summary: `${head}; ${lines.length} walk-forwards in ${Math.round((now() - t0) / 1000)}s (sweep ${(cursor % pairs.length) + 1}/${pairs.length})`
         + `${fresh ? `, ${fresh} already tested this hour` : ''}${skipped ? `, ${skipped} skipped (short history)` : ''}${failed ? `; stopped: ${failed}` : ''}`
-        + `${proposals.length ? `; ${proposals.length} param proposal(s), ${applied ? `${applied} APPLIED (auto-apply on)` : 'pending approval'}` : ''}`
+        + `${proposals.length ? `; ${proposals.length} param proposal(s), ${applied ? `${applied} APPLIED (auto-apply on)` : ''}${applied && applied < proposals.length ? ', ' : ''}${applied < proposals.length ? `${proposals.length - applied} pending approval` : ''}` : ''}`
         + `${lines.length ? `; last ${lines.at(-1)}; ${last} all coins so far: ${pooled.trades} trades over ${pooled.assets} coins, PF ${pooled.profitFactor?.toFixed(2) ?? '—'}` : ''}`,
       outputs: { backtestIds, proposals, applied, promoted, retired },
     };

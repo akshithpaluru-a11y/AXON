@@ -86,7 +86,7 @@ export function GuidePage() {
           <div className="guide-verdicts">
             <div><span className="b idle">KEEP</span> Too few trades to judge, or research found nothing better. Keeps trading unchanged.</div>
             <div><span className="b running">IMPROVE</span> A fresh walk-forward test on that coin found better parameters that held up on data they were not fitted to
-              ({rules?.oosMinTrades ?? 20}+ out-of-sample trades, profit factor over {rules?.oosMinPf ?? 1.1}). You approve it on BOT, or switch on auto-apply.</div>
+              ({rules?.oosMinTrades ?? 20}+ out-of-sample trades, profit factor over {rules?.oosMinPf ?? 1.1}). It waits on BOT for your approval, because it was found on one coin and would apply to all of them.</div>
             <div><span className="b rejected">RETIRE</span> The strategy stops opening trades if any of these is true:
               <ul>
                 <li>it has lost more than {pct(bot?.review?.lossCapPct ?? rules?.maxLossPct ?? 0.02, 1, false)} of the starting account in total</li>
