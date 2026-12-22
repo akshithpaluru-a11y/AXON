@@ -169,8 +169,8 @@ export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () =>
   const fmtUsd = (v: number) => `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
   const manifest: { k: string; v: string; s?: string; tone?: string }[] = [
     { k: 'MARKET DATA', v: assets ? `${assets.length} coins` : '…', s: health.length ? `${live}/${health.length} feeds live · Coinbase · Kraken · Binance.US` : 'connecting to venues' },
-    { k: 'STRATEGIES', v: bot ? `${strategiesLive} live` : '…', s: bot ? `${strategiesLive - shorts} long · ${shorts} short · re-scored after every trade` : '' },
-    { k: 'RISK GATE', v: bot?.policy ? `policy v${bot.policy.version}` : '…', s: bot?.policy ? `${(bot.policy.riskPerTradePct * 100).toFixed(1)}% risk per trade · every order checked` : '' },
+    { k: 'STRATEGIES', v: bot ? `${strategiesLive} live` : '…', s: bot ? `${strategiesLive - shorts} long · ${shorts} short · ${demo ? 'signals only' : 're-scored after every trade'}` : '' },
+    { k: 'RISK GATE', v: bot?.policy ? `policy v${bot.policy.version}` : '…', s: bot?.policy ? `${(bot.policy.riskPerTradePct * 100).toFixed(1)}% risk per trade${demo ? '' : ' · every order checked'}` : '' },
     { k: 'PAPER ACCOUNT', v: bot ? fmtUsd(bot.equity) : '…', s: bot ? `${bot.ret >= 0 ? '+' : ''}${(bot.ret * 100).toFixed(2)}% since start · no real money`  : '', tone: bot ? (bot.ret >= 0 ? 'up' : 'dn') : '' },
     { k: 'ALPACA MIRROR', v: alp ? (alp.connected ? 'connected' : alp.state) : '…', s: alp?.connected ? 'paper account · second fill on every long' : alp?.reason || '' },
   ];
@@ -198,7 +198,7 @@ export function Intro({ onLeave, onDone }: { onLeave?: () => void; onDone: () =>
             <span className={`w ${at(1800)}`}>Welcome</span>{' '}
             <span className={`w name ${at(2050)}`}>{name}</span>
           </div>
-          <div className={`intro-sub ${at(2500)}`}>{demo ? 'Read-only demo: prices and the paper bot are live, buttons are off.' : away ? awayLine(away) : 'Your desk is live. Markets, strategies and the paper book are loading below.'}</div>
+          <div className={`intro-sub ${at(2500)}`}>{demo ? 'Read-only demo: prices and signals are live. It places no trades, and buttons are off.' : away ? awayLine(away) : 'Your desk is live. Markets, strategies and the paper book are loading below.'}</div>
         </div>
       </div>
 

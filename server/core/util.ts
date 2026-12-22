@@ -1,6 +1,10 @@
 // Small runtime utilities: logging, event bus, rate-limited fetch, backoff, metrics.
 
 export const now = () => Date.now();
+
+/** The public read-only demo (AXON_DEMO=1): anyone may look, nobody may change anything (api/http.ts), and it places no
+ *  trades, not even paper ones: signals are scored and shown, then stop short of an order (agents/trading-agents.ts). */
+export const isDemo = (env: Record<string, string | undefined> = process.env) => env.AXON_DEMO === '1';
 /** Timers hold at most 2^31−1 ms. A longer one fires after 1 ms and Bun prints a warning each time, so a caller looping
  *  on a huge wait spins and floods the log (Dec 11: 8.5 million warnings, 3.3 GB, after the system clock jumped). */
 export const MAX_TIMER_MS = 2_147_483_647;

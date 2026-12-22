@@ -124,7 +124,8 @@ get('/bot/activity', (_r, _p, url) => {
   const cands = db.query(`SELECT c.ts, c.instrument, c.strategy, c.direction, c.score, c.status, c.reasons, o.reject_reason FROM candidates c LEFT JOIN orders o ON o.id=c.order_id ORDER BY c.ts DESC LIMIT ?`).all(n) as any[];
   for (const c of cands) {
     const a = asset(c.instrument), st = sname(c.strategy), r = pj<any>(c.reasons, {});
-    if (c.status === 'rejected') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: pass, ${r?.reject ? humanReject(r.reject) : `score ${c.score} < ${SCORE_THRESHOLD}`}` });
+    if (c.status === 'rejected' && String(r?.reject ?? '').startsWith('signals_only')) ev.push({ ts: c.ts, kind: 'scan', tone: 'info', asset: a, text: `${a} ${st} scored ${c.score}: a good setup. This demo places no trades` });
+    else if (c.status === 'rejected') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: pass, ${r?.reject ? humanReject(r.reject) : `score ${c.score} < ${SCORE_THRESHOLD}`}` });
     else if (c.status === 'risk_rejected') ev.push({ ts: c.ts, kind: 'risk', tone: 'warn', asset: a, text: `${a} ${st} scored ${c.score}, risk gate said no: ${String(c.reject_reason ?? 'see RISK').split(';')[0].replace(/_/g, ' ')}` });
     else if (c.status === 'ordered') ev.push({ ts: c.ts, kind: 'order', tone: 'info', asset: a, text: `${a} ${st} scored ${c.score}, passed every risk check: placing a ${c.direction === 'short' ? 'short (sell first, buy back later)' : 'buy'}` });
     else if (c.status === 'expired') ev.push({ ts: c.ts, kind: 'scan', tone: 'dim', asset: a, text: `${a} ${st}: signal expired before it could be placed` });

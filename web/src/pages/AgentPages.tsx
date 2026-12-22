@@ -70,12 +70,17 @@ function AgentDetail({ a, act }: { a: any; act: (p: string, b?: unknown) => void
   );
 }
 
+/** On the public demo a setup that passes scoring is recorded as 'signals_only': nothing was wrong with it, the demo just doesn't trade. */
+const signalOnly = (c: any) => String(c.reasons?.reject ?? '').startsWith('signals_only');
+const statusOf = (c: any): string => (signalOnly(c) ? 'signal' : c.status);
+const SIGNAL_WHY = 'passed scoring; this demo places no trades';
+
 export function AlphaPage() {
   const tick = useStore((s) => s.ordersTick);
   const { data } = usePoll<any>('/candidates?limit=300', 5000, [tick]);
   const sig = usePoll<any>('/signals?limit=100', 10_000).data;
   const [open, setOpen] = useState<any>(null);
-  const counts = (data?.items ?? []).reduce((m: Record<string, number>, c: any) => ((m[c.status] = (m[c.status] ?? 0) + 1), m), {});
+  const counts = (data?.items ?? []).reduce((m: Record<string, number>, c: any) => ((m[statusOf(c)] = (m[statusOf(c)] ?? 0) + 1), m), {});
   return (
     <div className="grid" style={{ gridTemplateColumns: '1fr 380px', height: '100%', padding: 6 }}>
       <Card title="Strategy candidates & orchestrator decisions" right={<span className="dim2">{Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · ') || 'none yet'}</span>} bodyStyle={{ padding: 0 }}>
@@ -87,8 +92,8 @@ export function AlphaPage() {
               <tr key={c.id} onClick={() => { setOpen(c); select(c.instrument); }} style={{ cursor: 'pointer' }} className={open?.id === c.id ? 'sel' : ''}>
                 <td>{tUtc(c.ts)}</td><td className="amb">{sym(c.instrument)}</td><td>{c.strategy}</td><td className="dim">{c.regime ?? '—'}</td>
                 <td className={`r ${c.score >= (data.scoring.threshold) ? 'up' : 'dim'}`}>{c.score}</td>
-                <td><Badge s={c.status === 'ordered' ? 'ok' : c.status === 'routed' ? 'running' : 'rejected'}>{c.status}</Badge></td>
-                <td className="ell" style={{ maxWidth: 420 }}>{c.reasons?.reject ?? c.reasons?.parts?.map((p: any) => `${p.rule} ${p.delta > 0 ? '+' : ''}${p.delta}`).join(', ')}</td>
+                <td><Badge s={c.status === 'ordered' || signalOnly(c) ? 'ok' : c.status === 'routed' ? 'running' : 'rejected'}>{statusOf(c)}</Badge></td>
+                <td className="ell" style={{ maxWidth: 420 }}>{signalOnly(c) ? SIGNAL_WHY : c.reasons?.reject ?? c.reasons?.parts?.map((p: any) => `${p.rule} ${p.delta > 0 ? '+' : ''}${p.delta}`).join(', ')}</td>
               </tr>
             ))}
           </tbody>
@@ -110,7 +115,7 @@ export function AlphaPage() {
               </div>
               <div className="dim2" style={{ marginTop: 6 }}>Score breakdown</div>
               {open.reasons?.parts?.map((p: any) => <div key={p.rule} className="row"><span className={p.delta >= 0 ? 'up' : 'dn'} style={{ width: 40, textAlign: 'right' }}>{p.delta > 0 ? '+' : ''}{p.delta}</span><span>{p.rule}</span></div>)}
-              {open.reasons?.reject && <div className="dn" style={{ marginTop: 6 }}>Rejected: {open.reasons.reject}</div>}
+              {signalOnly(open) ? <div className="up" style={{ marginTop: 6 }}>{SIGNAL_WHY}</div> : open.reasons?.reject && <div className="dn" style={{ marginTop: 6 }}>Rejected: {open.reasons.reject}</div>}
               <div className="dim2" style={{ marginTop: 6 }}>Evidence</div>
               {open.evidence?.signal?.evidence?.map((e: any) => <div key={e.fact}>{e.fact}: {num(e.value, 4)}</div>)}
             </div>

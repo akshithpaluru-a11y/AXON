@@ -14,7 +14,8 @@ import { loadHistory } from './history';
 import { deepResult } from './deep-evidence';
 import { VENUE } from './exec-config';
 
-export type SetupResult = 'traded' | 'refused' | 'skipped' | 'unfilled' | 'deciding';
+/** 'signal': passed scoring on the public demo, which places no trades. */
+export type SetupResult = 'traded' | 'refused' | 'skipped' | 'unfilled' | 'deciding' | 'signal';
 export interface Setup {
   id: string; ts: number; strategy: string; asset: string; instrument: string; direction: 'long' | 'short';
   result: SetupResult; reason: string | null; score: number | null;
@@ -26,6 +27,7 @@ export interface Setup {
 const REJECT_LABEL: [RegExp, (m: string) => string][] = [
   [/^market_breadth: .*\(shorts need under/, (m) => `market too strong to short: ${m.replace(/^market_breadth: /, '')}`],
   [/^market_breadth: /, (m) => `market too weak: ${m.replace(/^market_breadth: /, '')}`],
+  [/^signals_only/, () => 'passed scoring; this demo places no trades'],
   [/^regime_mismatch/, () => 'wrong market type for this strategy'],
   [/^score (\d+) < (\d+)/, (m) => m.replace(/^score (\d+) < (\d+).*/, 'score $1 under the $2 needed')],
   [/^insufficient data/, (m) => m],
@@ -47,7 +49,7 @@ export function setupsSince(since: number, price: (instrument: string) => number
     if (pos) { result = 'traded'; reason = pos.status === 'open' ? 'position open' : 'position closed'; }
     else if (c.status === 'risk_rejected' || order?.status === 'rejected') { result = 'refused'; reason = order?.reject_reason ?? 'refused by the risk gate'; }
     else if (order && (order.status === 'cancelled' || order.status === 'expired')) { result = 'unfilled'; reason = 'the limit order rested unfilled and was cancelled'; }
-    else if (c.status === 'rejected') { result = 'skipped'; reason = rejectLabel(String(reasons.reject ?? 'rejected')); }
+    else if (c.status === 'rejected') { const why = String(reasons.reject ?? 'rejected'); result = why.startsWith('signals_only') ? 'signal' : 'skipped'; reason = rejectLabel(why); }
     else if (c.status === 'expired') { result = 'skipped'; reason = reasons.reject ? String(reasons.reject) : 'the signal was too old to route by the time it was scored'; }
     else { result = 'deciding'; reason = order ? 'limit order resting at the bid' : 'being scored and checked'; }
     const short = c.direction === 'short';

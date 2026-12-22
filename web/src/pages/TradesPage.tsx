@@ -1,7 +1,7 @@
 // TRADES (Bot Trades Visual): pick a coin and see exactly where the bot bought and sold on the chart, with the
 // result of each round trip, the open position's levels, and Mini Claude narrating the bot's real activity.
 import { useMemo, useState } from 'react';
-import { usePoll, useStore, select } from '../lib/store';
+import { usePoll, useStore, useDemo, select } from '../lib/store';
 import { pct, usd, px, cls, heat, dUtc, tUtc, sym, ok, legs } from '../lib/fmt';
 import { TradeChart, type TradeMark } from '../components/TradeChart';
 import { TraderDesk } from '../components/TraderDesk';
@@ -13,6 +13,7 @@ export function TradesPage() {
   const tickers = useStore((s) => s.tickers);
   const globalSel = useStore((s) => s.selected);
   const { data: d } = usePoll<any>('/bot/summary', 10_000, [tick]);
+  const demo = useDemo();
   const [tf, setTf] = useState(() => localStorage.getItem('axon.tvis.tf') ?? '5m');
   const [pick, setPick] = useState<string | null>(() => localStorage.getItem('axon.tvis.id'));
   const [focus, setFocus] = useState<string | null>(null);
@@ -51,7 +52,7 @@ export function TradesPage() {
       <div className="panel tvis-head">
         <div className="ph">
           <span className="ttl nowrap">Bot trades visual</span>
-          <div className="sp"><span className="dim2 ell">pick a coin the bot traded · ▲ buy ▼ sell · dashed line = the round trip, green won, red lost</span></div>
+          <div className="sp"><span className="dim2 ell">{demo ? 'pick a coin to see its live chart' : 'pick a coin the bot traded · ▲ buy ▼ sell · dashed line = the round trip, green won, red lost'}</span></div>
         </div>
         <div className="tvis-bar">
           <div className="tvis-chips">
@@ -62,7 +63,7 @@ export function TradesPage() {
                 <span className={cls(t.pnl)}>{usd(t.pnl, 0)}</span>
               </button>
             ))}
-            {!traded.length && <span className="dim2">The bot hasn't traded yet.</span>}
+            {!traded.length && <span className="dim2">{demo ? 'This demo places no trades. Setups the bot finds are on the BOT page.' : "The bot hasn't traded yet."}</span>}
           </div>
           <select value={id} onChange={(e) => choose(e.target.value)} title="any coin">
             {[...new Set([id, ...allIds])].map((x) => <option key={x} value={x}>{sym(x)}</option>)}
@@ -105,7 +106,7 @@ export function TradesPage() {
                 </div>
               );
             })}
-            {!rows.length && <div className="empty">No bot trades on {sym(id)} yet. The chart still shows live candles.</div>}
+            {!rows.length && <div className="empty">{demo ? 'This demo places no trades.' : `No bot trades on ${sym(id)} yet.`} The chart still shows live candles.</div>}
           </div>
         </div>
       </div>

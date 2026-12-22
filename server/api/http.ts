@@ -1,7 +1,7 @@
 // Minimal router + local-only security. The server binds to 127.0.0.1. Mutating requests must carry the
 // X-AXON-Client header (not sendable cross-origin without a CORS preflight, which we never grant) and, when
 // an Origin is present, it must be a local origin. Mutations are rate limited. No secrets are ever returned.
-import { log } from '../core/util';
+import { log, isDemo } from '../core/util';
 
 export type Handler = (req: Request, params: Record<string, string>, url: URL) => unknown | Promise<unknown>;
 interface Route { method: string; parts: string[]; h: Handler }
@@ -12,8 +12,7 @@ export const post = (path: string, h: Handler) => routes.push({ method: 'POST', 
 export const put = (path: string, h: Handler) => routes.push({ method: 'PUT', parts: path.split('/').filter(Boolean), h });
 export const del = (path: string, h: Handler) => routes.push({ method: 'DELETE', parts: path.split('/').filter(Boolean), h });
 
-/** The public read-only demo (AXON_DEMO=1, the Hugging Face Space): anyone may look, nobody may change anything. */
-export const isDemo = (env: Record<string, string | undefined> = process.env) => env.AXON_DEMO === '1';
+export { isDemo };
 export const DEMO_REFUSAL = 'This is a read-only public demo of AXON, so buttons and settings are switched off. Run AXON on your own computer to use them: github.com/akshithpaluru-a11y/AXON';
 
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }

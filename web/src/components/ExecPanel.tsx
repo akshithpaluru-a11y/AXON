@@ -1,6 +1,6 @@
 // Bottom execution panel: paper positions, orders, fills, risk decisions and live agent activity.
 import { useState } from 'react';
-import { usePoll, useStore, select } from '../lib/store';
+import { usePoll, useStore, useDemo, select } from '../lib/store';
 import { post } from '../lib/api';
 import { px, qty, usd, pct, cls, tUtc, sym, bps } from '../lib/fmt';
 import { Badge, OrderBadge, OrderType } from './Layout';
@@ -39,12 +39,13 @@ export function ExecPanel() {
 
 function Positions({ tick }: { tick: number }) {
   const { data } = usePoll<any>('/paper/positions?limit=30', 3000, [tick]);
+  const demo = useDemo();
   if (!data) return <div className="empty">loading…</div>;
   return (
     <table className="t">
       <thead><tr><th>Opened</th><th>Instrument</th><th>Strategy</th><th className="r">Qty</th><th className="r">Entry</th><th className="r">Mark</th><th className="r">Stop</th><th className="r">Target</th><th className="r">uPnL</th><th className="r">MFE/MAE</th><th>Time stop</th><th>Status</th><th /></tr></thead>
       <tbody>
-        {data.open.length === 0 && <tr><td colSpan={13} className="dim2">No open paper positions. Trades occur only when an approved strategy signal passes scoring and every risk check.</td></tr>}
+        {data.open.length === 0 && <tr><td colSpan={13} className="dim2">{demo ? 'This demo places no trades.' : 'No open paper positions. Trades occur only when an approved strategy signal passes scoring and every risk check.'}</td></tr>}
         {data.open.map((p: any) => {
           const u = p.mark ? (p.mark - p.entry_price) * p.qty : null;
           return (

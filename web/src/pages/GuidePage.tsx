@@ -1,6 +1,6 @@
 // GUIDE: the instruction sheet. How to read the terminal, how the bot decides, what the per-trade review does,
 // keyboard, colours, and how to run it. Live numbers (thresholds, rules) come from the server where they exist.
-import { usePoll, goto } from '../lib/store';
+import { usePoll, useDemo, goto } from '../lib/store';
 import { PAGES } from './registry';
 import { pct, heat } from '../lib/fmt';
 
@@ -27,6 +27,7 @@ const STEPS: { k: string; t: string; d: string; c: string; page: string }[] = [
 ];
 
 export function GuidePage() {
+  const demo = useDemo();
   const { data: bot } = usePoll<any>('/bot/summary', 30_000);
   const rules = bot?.review?.rules;
   const pol = bot?.policy;
@@ -38,6 +39,7 @@ export function GuidePage() {
           <div className="dim" style={{ marginTop: 4, maxWidth: 760 }}>
             A crypto market terminal with a trading bot that runs on <b className="amb">paper money</b> (a simulated ${(bot?.startingCash ?? 100_000).toLocaleString()} account).
             Every price, book and trade is real market data. Live trading is switched off; nothing here can spend real money.
+            {demo ? <> <b style={{ color: '#fff' }}>This demo shows signals only and places no trades.</b> The steps below are what AXON does on your own computer.</> : null}
           </div>
         </div>
         <div className="guide-quick">

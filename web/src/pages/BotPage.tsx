@@ -1,7 +1,7 @@
 // BOT: how the trading bot is doing. Account return, every buy and sell, % per trade, the per-trade strategy review
 // (keep / improve / retire) and controls. All numbers come from the paper ledger; nothing here is estimated.
 import { useEffect, useMemo, useState } from 'react';
-import { usePoll, useStore, select, goto } from '../lib/store';
+import { usePoll, useStore, useDemo, select, goto } from '../lib/store';
 import { post } from '../lib/api';
 import { px, pct, usd, cls, qty, dUtc, tUtc, heat, ok, sym, num, legs, fillLeg } from '../lib/fmt';
 import { MiniChart } from '../components/MiniChart';
@@ -52,6 +52,7 @@ function Kpi({ k, v, c, sub, big, bg }: { k: string; v: React.ReactNode; c?: str
 export function BotPage() {
   const tick = useStore((s) => s.ordersTick);
   const { data: d, reload } = usePoll<any>('/bot/summary', 10_000, [tick]);
+  const demo = useDemo();
   const tradeSeries = useMemo(() => {
     if (!d?.trades?.length) return [];
     const asc = [...d.trades].reverse();
@@ -70,6 +71,11 @@ export function BotPage() {
   const act = (id: string, a: string) => void post(`/bot/strategy/${id}/${a}`).then(reload);
   return (
     <div className="page" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {demo ? (
+        <div className="panel dim" style={{ flex: 'none', padding: '8px 12px', fontSize: 11.5, lineHeight: 1.5 }}>
+          <span><b style={{ color: '#fff' }}>This demo places no trades.</b> It watches live prices and shows every setup its strategies find, but nothing is bought or sold, not even on paper, so the account below stays at its starting balance. Run AXON on your own computer to paper-trade.</span>
+        </div>
+      ) : null}
       <div className="panel" style={{ flex: 'none' }}>
         <div className="ph"><span className="ttl">Bot performance · paper account</span><div className="sp"><span className="dim2">started with {usd(d.startingCash, 0)} · as of {tUtc(d.asOf)}Z · live, updates on every fill</span></div></div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.4fr) repeat(7, minmax(0,1fr))' }}>
@@ -84,13 +90,13 @@ export function BotPage() {
         </div>
       </div>
 
-      <AwayReport />
+      {demo ? null : <AwayReport />}
       <TodayPanel />
-      <Readiness d={d} />
+      {demo ? null : <Readiness d={d} />}
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 6, height: 210, flex: 'none' }}>
         <div className="panel"><div className="ph"><span className="ttl">Every trade</span><div className="sp"><span className="legend-chip"><i style={{ background: '#19d68e' }} />trade % (left)</span><span className="legend-chip"><i style={{ background: '#ff8f1f' }} />cumulative account % (right)</span></div></div>
-          <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{tradeSeries.length ? <MiniChart series={tradeSeries} percent pctDigits={2} /> : <div className="empty">No closed trades yet. The bot only trades when a strategy signal passes scoring and every risk check.</div>}</div></div>
+          <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{tradeSeries.length ? <MiniChart series={tradeSeries} percent pctDigits={2} /> : <div className="empty">{demo ? 'This demo places no trades.' : 'No closed trades yet. The bot only trades when a strategy signal passes scoring and every risk check.'}</div>}</div></div>
         <div className="panel"><div className="ph"><span className="ttl">Equity</span></div>
           <div style={{ flex: 1, minHeight: 0, padding: 4 }}>{eqSeries.length ? <MiniChart series={eqSeries} /> : <div className="empty">No equity snapshots yet.</div>}</div></div>
       </div>
@@ -141,7 +147,7 @@ export function BotPage() {
           <tbody>{[...d.strategies].sort((a: any, b: any) => STAGE_ORDER(a.stage) - STAGE_ORDER(b.stage)).map((st: any) => (
             <tr key={st.id}>
               <td><b className="amb">{st.id}</b><span className="dim2">@{st.version}</span></td>
-              <td>{st.stage === 'retired' ? <Badge s="rejected">retired</Badge> : st.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s="pending">{st.stage}</Badge>}</td>
+              <td>{st.stage === 'retired' ? <Badge s="rejected">retired</Badge> : st.stage === 'paper' ? <Badge s="ok">{demo ? 'signals' : 'trading'}</Badge> : <Badge s="pending">{st.stage}</Badge>}</td>
               <td style={{ minWidth: 90 }} title={st.sizeReason ? `share of the normal risk-policy size this strategy bets next trade. ${st.sizeReason}` : 'share of the normal risk-policy size this strategy bets next trade'}><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><div className="pbar" style={{ width: 46, marginTop: 0 }}><i style={{ width: `${Math.round((st.size ?? 1) * 100)}%`, background: (st.size ?? 1) < 0.5 ? 'linear-gradient(90deg,#c0392b,#ff4d61)' : undefined }} /></div><b style={{ color: '#fff' }}>{Math.round((st.size ?? 1) * 100)}%</b></div></td>
               <td className="r">{st.trades}</td><td className="r">{ok(st.winRate) ? pct(st.winRate, 0, false) : '—'}</td>
               <td className={`r ${cls(st.pnl)}`} style={{ fontWeight: 700 }}>{usd(st.pnl)}</td>
@@ -185,7 +191,7 @@ export function BotPage() {
 
 /** The bar the paper bot has to clear before real money is even worth discussing. Live trading is not built. */
 const RULE_LABEL: Record<string, string> = {
-  traded: 'taken (real trade)', regime: 'wrong market type', score: 'score under 60', expired: 'too late to route', no_book: 'no order book',
+  traded: 'taken (real trade)', signals_only: 'signal only (demo)', regime: 'wrong market type', score: 'score under 60', expired: 'too late to route', no_book: 'no order book',
   price_moved: 'price already moved', not_routed: 'execution paused',
 };
 const ruleLabel = (r: string) => RULE_LABEL[r] ?? (r.startsWith('risk:') ? `risk: ${r.slice(5).split('+').map((x) => x.replace(/_/g, ' ')).join(' + ')}` : r.replace(/_/g, ' '));
@@ -200,6 +206,7 @@ const VERDICT_DEEP: Record<string, { s: string; label: string; tip: string }> = 
 /** Long-history test: every strategy replayed over a year of bars per coin, split in halves, against random entries. */
 function DeepPanel() {
   const { data: d } = usePoll<any>('/research/deep', 60_000);
+  const demo = useDemo();
   if (!d) return null;
   const span = (tf: string) => d.coverage?.[tf] ? `${Math.round((d.coverage[tf].to - d.coverage[tf].from) / 86_400_000)}d` : '—';
   const halfCell = (h: any) => <td className="r">{h ? <><b className={cls(h.avgR)}>{R_(h.avgR)}</b><span className="dim2"> · {h.n}</span></> : <span className="dim2">—</span>}</td>;
@@ -225,7 +232,7 @@ function DeepPanel() {
           const v = x.verdict ? VERDICT_DEEP[x.verdict] : null;
           return (
             <tr key={x.id} title={x.why ?? x.reason ?? ''}><td><b className="amb">{x.id}</b> <span className="dim2">{x.tf}</span></td>
-              <td>{x.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s={x.stage === 'retired' ? 'rejected' : 'pending'}>{x.stage}</Badge>}</td>
+              <td>{x.stage === 'paper' ? <Badge s="ok">{demo ? 'signals' : 'trading'}</Badge> : <Badge s={x.stage === 'retired' ? 'rejected' : 'pending'}>{x.stage}</Badge>}</td>
               <td>{v ? <span title={v.tip}><Badge s={v.s}>{v.label}</Badge></span> : <span className="dim2">{x.stale ? 'params changed: re-testing' : 'not yet'}</span>}</td>
               {halfCell(x.halves?.[0])}{halfCell(x.halves?.[1])}
               <td className="r">{x.edge ? <><span className={cls(x.edge[0])}>{R_(x.edge[0])}</span><span className="dim2"> / </span><span className={cls(x.edge[1])}>{R_(x.edge[1])}</span></> : '—'}</td>
@@ -246,10 +253,11 @@ function DeepPanel() {
 /** Shadow trades: every signal followed as if taken. Real outcomes only; the table stays empty until signals close. */
 function ShadowPanel() {
   const { data: s } = usePoll<any>('/shadow/stats?days=7', 30_000);
+  const demo = useDemo();
   if (!s) return null;
   const promo = new Map<string, any>((s.promotion ?? []).map((p: any) => [p.id, p]));
   const t = s.totals, R = s.rules, D = s.demotionRules, tf = s.totalsOther, fc = s.otherCosts, other: string = s.otherVenue ?? 'futures';
-  const demo = new Map<string, any>((s.demotion ?? []).map((d: any) => [d.id, d]));
+  const demotion = new Map<string, any>((s.demotion ?? []).map((d: any) => [d.id, d]));
   const futTitle = fc ? `The same shadow trades costed as ${other === 'spot' ? 'spot' : 'perpetual futures'}: ${(fc.makerFee * 100).toFixed(2)}% maker / ${(fc.takerFee * 100).toFixed(2)}% taker, ${other === 'spot' ? 'a modelled borrow fee on shorts' : 'no borrow fee, Kraken hourly funding'}. Comparison only: AXON trades ${s.venue}.` : '';
   const futCell = (x: any) => <td className="r" title={futTitle}>{x?.closed ? <><b className={cls(x.avgRet)}>{pct(x.avgRet)}</b><span className="dim2"> · PF {ok(x.profitFactor) ? num(x.profitFactor, 2) : '—'}</span></> : <span className="dim2">—</span>}</td>;
   const cell = (x: any) => <>
@@ -268,11 +276,11 @@ function ShadowPanel() {
             const p = promo.get(x.id);
             return (
               <tr key={x.id}><td><b className="amb">{x.id}</b></td>
-                <td>{x.stage === 'paper' ? <Badge s="ok">trading</Badge> : <Badge s={x.stage === 'retired' ? 'rejected' : 'pending'}>{x.stage}</Badge>}</td>
+                <td>{x.stage === 'paper' ? <Badge s="ok">{demo ? 'signals' : 'trading'}</Badge> : <Badge s={x.stage === 'retired' ? 'rejected' : 'pending'}>{x.stage}</Badge>}</td>
                 {cell(x)}
                 {futCell(x.other)}
                 <td className="dim" style={{ fontSize: 10.5 }}>{x.research.assets ? <>PF <b className={(x.research.profitFactor ?? 0) >= 1 ? 'up' : 'dn'}>{num(x.research.profitFactor, 2)}</b> · {x.research.assets} coins</> : 'not yet'}</td>
-                <td style={{ fontSize: 10.5 }}>{x.stage === 'paper' ? <span className="dim2" title={D ? `Retired automatically if ${D.minTrades}+ shadow trades since approval average a loss with profit factor under ${D.maxProfitFactor}` : ''}>live{demo.get(x.id) ? ` · ${demo.get(x.id).shadow.closed}/${D.minTrades} checked` : ''}</span> : p?.ready ? <Badge s="ok">{s.autoApply ? 'promoting' : 'ready: approve'}</Badge> : p?.path === 'blocked' || p?.path === 'pending' ? <span className="dim2" title={p.why}>{p.path === 'pending' ? 're-checking history' : 'kept out'}</span>
+                <td style={{ fontSize: 10.5 }}>{x.stage === 'paper' ? <span className="dim2" title={D ? `Retired automatically if ${D.minTrades}+ shadow trades since approval average a loss with profit factor under ${D.maxProfitFactor}` : ''}>live{demotion.get(x.id) ? ` · ${demotion.get(x.id).shadow.closed}/${D.minTrades} checked` : ''}</span> : p?.ready ? <Badge s="ok">{s.autoApply ? 'promoting' : 'ready: approve'}</Badge> : p?.path === 'blocked' || p?.path === 'pending' ? <span className="dim2" title={p.why}>{p.path === 'pending' ? 're-checking history' : 'kept out'}</span>
                   : <span className="dim" title={p?.why}>{p?.shadow.closed ?? 0}/{R.minTrades} trades</span>}</td>
               </tr>);
           })}
@@ -282,7 +290,7 @@ function ShadowPanel() {
           <thead><tr><th>What the bot did</th><th className="r">Signals</th><th className="r">Done</th><th className="r">Win</th><th className="r">Avg</th><th className="r">PF</th><th>Verdict</th></tr></thead>
           <tbody>{s.byBlock.map((x: any) => (
             <tr key={x.rule}><td>{ruleLabel(x.rule)}</td>{cell(x)}
-              <td style={{ fontSize: 10.5 }}>{x.rule === 'traded' ? <span className="dim2">real trades</span> : x.closed < 10 ? <span className="dim2">too few yet</span>
+              <td style={{ fontSize: 10.5 }}>{x.rule === 'traded' ? <span className="dim2">real trades</span> : x.rule === 'signals_only' ? <span className="dim2">not blocked</span> : x.closed < 10 ? <span className="dim2">too few yet</span>
                 : (x.avgRet ?? 0) < 0 ? <span className="up">block saved money</span> : <span className="dn">block cost money</span>}</td></tr>))}
           {!s.byBlock.length && <tr><td colSpan={7} className="dim2">Nothing blocked or taken yet.</td></tr>}</tbody>
         </table>
@@ -340,13 +348,14 @@ const shortWhy = (r: string) => {
 /** Today's setups from the live strategies, what became of each and why, and how often they fire. Times are your local time. */
 const RESULT: Record<string, { s: string; label: string }> = {
   traded: { s: 'ok', label: 'TRADED' }, refused: { s: 'rejected', label: 'REFUSED' }, skipped: { s: 'idle', label: 'SKIPPED' },
-  unfilled: { s: 'pending', label: 'NOT FILLED' }, deciding: { s: 'running', label: 'DECIDING' },
+  unfilled: { s: 'pending', label: 'NOT FILLED' }, deciding: { s: 'running', label: 'DECIDING' }, signal: { s: 'ok', label: 'SIGNAL' },
 };
 const hm = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—');
 const riskWhy = (r: string) => r.split('; ').map((x) => x.replace(/^[a-z_]+: /, '')).join('; ');
 function TodayPanel() {
   const [since] = useState(() => { const m = new Date(); m.setHours(0, 0, 0, 0); return m.getTime(); });
   const { data: d } = usePoll<any>(`/bot/today?since=${since}&tz=${new Date().getTimezoneOffset()}`, 30_000);
+  const demo = useDemo();
   if (!d) return null;
   const ids = d.live.map((s: any) => s.id).join(' + ') || 'none';
   const days: { d: string; n: number }[] = d.recent?.days ?? [];
@@ -366,12 +375,12 @@ function TodayPanel() {
   return (
     <div className="panel" style={{ flex: 'none' }}>
       <div className="ph"><span className="ttl" title="every signal the live strategies fired since midnight your time, and what became of it">Today · setups and what happened</span>
-        <MarketGate m={d.market} shorting={shorting} />
+        <MarketGate m={d.market} shorting={shorting} demo={demo} />
         <div className="sp dim2" title={`live strategies: ${ids}; times are your local time`}>{d.coins} coins · checked {hm(d.lastCheck)} · next {hm(d.nextCheck)}</div></div>
       {d.market && !d.market.open ? (
         <div className="dim" style={{ padding: '7px 12px', fontSize: 11.5, lineHeight: 1.5, borderBottom: '1px solid var(--line, #1c232c)' }}>
-          <b style={{ color: '#fff' }}>New buys are paused.</b> Only {pct(d.market.above50, 0, false)} of the coins are above their 50-day average{d.market.asOf != null ? ' at the last full reading (the hourly bars are still loading)' : ''}, and the bot buys again once {pct(d.market.needs, 0, false)} are.{shorting ? ' Until then it may still short.' : ''}{' '}
-          Setups still show below and are followed as if taken, so you can see what the pause skipped. Open trades are managed as usual.
+          <b style={{ color: '#fff' }}>{demo ? 'Buy setups are paused.' : 'New buys are paused.'}</b> Only {pct(d.market.above50, 0, false)} of the coins are above their 50-day average{d.market.asOf != null ? ' at the last full reading (the hourly bars are still loading)' : ''}, and {demo ? 'buy setups count again' : 'the bot buys again'} once {pct(d.market.needs, 0, false)} are.{shorting && !demo ? ' Until then it may still short.' : ''}{' '}
+          Setups still show below and are followed as if taken, so you can see what the pause skipped.{demo ? '' : ' Open trades are managed as usual.'}
         </div>
       ) : null}
       <GateRecord g={d.gate} />
@@ -417,6 +426,7 @@ function TodayPanel() {
 
 /** The pause's scorecard: the setups it held back, followed as if taken, next to the trades the bot took on the same days. */
 function GateRecord({ g }: { g: any }) {
+  const demo = useDemo();
   if (!g?.held?.signals) return null;
   const h = g.held, t = g.taken;
   // about-dollars to the nearest $10 (usd() would round anything over $1K to whole thousands)
@@ -429,9 +439,11 @@ function GateRecord({ g }: { g: any }) {
   const day = new Date(g.since).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const verdict = h.closed < 10 ? 'Too few have closed to judge it yet.'
     : h.sumR < 0 ? 'So far the pause has kept the bot out of losing trades.'
+    : demo ? 'So far the setups it held back made more than they lost.'
     : 'So far the pause has cost money: the setups it held back made more than they lost.';
   const tip = 'Both sides are followed the same way, with simulated fills and fees as for a real trade, so they compare fairly. '
-    + 'Let through means setups the pause allowed and the bot sent an order for; their results can differ a little from the TRADES page. '
+    + (demo ? 'Let through means setups the pause allowed that passed scoring. This demo sends no orders. '
+      : 'Let through means setups the pause allowed and the bot sent an order for; their results can differ a little from the TRADES page. ')
     + `The bot holds one position per coin, so a held-back setup on a coin it was already in is left out${h.overlap ? ` (${h.overlap} so far)` : ''}. `
     + `1R is the distance from entry to stop.${g.riskPct ? ` Dollars use today's bet size: ${pct(g.riskPct, 2, false)} of the account risked per trade.` : ''}`;
   return (
@@ -447,7 +459,7 @@ function GateRecord({ g }: { g: any }) {
 }
 
 /** The market breadth gate: the live strategies only buy while enough coins are above their 50-day average, and only short while too few are. */
-function MarketGate({ m, shorting }: { m: any; shorting: boolean }) {
+function MarketGate({ m, shorting, demo }: { m: any; shorting: boolean; demo: boolean }) {
   if (!m) return null;
   const tip = `${m.reason}. The live strategies buy breakouts, and over two years of tests they lost money when most coins were below their 50-day average, so new buys wait until at least ${pct(m.needs, 0, false)} are above it.${shorting ? ' Shorts are the other way round: they lost money in healthy markets, so new ones only open while fewer than that are above it.' : ''} Measured at every hourly close.${m.up?.length ? ` ${m.asOf != null ? 'Above at the last reading' : 'Above now'}: ${m.up.join(', ')}.` : ''}`;
   const box = { marginLeft: 10, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, whiteSpace: 'nowrap', flex: 'none' } as const;
@@ -455,7 +467,7 @@ function MarketGate({ m, shorting }: { m: any; shorting: boolean }) {
   // when paused, the note under the header says why; when buying, the reading fits beside the badge
   return (
     <span style={box} title={tip}>
-      <Badge s={m.open ? 'ok' : 'blocked'}>{m.open ? 'BUYING' : 'BUYS PAUSED'}</Badge>
+      <Badge s={m.open ? 'ok' : 'blocked'}>{demo ? (m.open ? 'BUY SETUPS ON' : 'BUY SETUPS PAUSED') : m.open ? 'BUYING' : 'BUYS PAUSED'}</Badge>
       {m.open ? <span className="dim2">{pct(m.above50, 0, false)} above 50d{m.asOf != null ? ' · last reading' : ''}{shorting && !m.shorts ? ' · shorts paused' : ''}</span> : null}
     </span>
   );

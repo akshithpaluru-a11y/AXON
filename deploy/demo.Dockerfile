@@ -1,6 +1,7 @@
 # AXON's public read-only demo, run as a Hugging Face Docker Space. scripts/hf-space.sh copies this file into the
-# Space as its Dockerfile. AXON_DEMO=1 makes the API refuse every change. The demo has its own fresh paper account,
-# no broker keys (AXON_ALPACA=off; the server refuses to start in demo mode without it) and no long-history download.
+# Space as its Dockerfile. AXON_DEMO=1 makes the API refuse every change and stops every signal short of a trade, even
+# a paper one. The demo has its own fresh database, no broker keys (AXON_ALPACA=off; the server refuses to start in demo
+# mode without it) and no long-history download.
 FROM oven/bun:1.3 AS build
 WORKDIR /app
 COPY package.json bun.lock ./

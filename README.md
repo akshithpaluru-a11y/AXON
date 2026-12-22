@@ -5,8 +5,9 @@ order flow, liquidity, derivatives, news, a network of agents that analyse the m
 engine behind an independent deterministic risk gate. It also paper-trades a 200-day trend rule on US stocks through
 an Alpaca paper account. It runs entirely on your machine.
 
-**Try it:** https://axon-demo-3pc3.onrender.com is a public, read-only demo: nothing can be changed, and it has no
-Alpaca keys, so the STOCKS page there shows the rule's signals and charts but places no orders. It runs on a free plan, so the first visit can take a minute to wake it up.
+**Try it:** https://axon-demo-3pc3.onrender.com is a public, read-only demo: nothing can be changed and
+nothing trades there, not even on paper. It shows live prices and the signals the strategies find. It runs on a free
+plan, so the first visit can take a minute to wake it up.
 
 **It does not trade real money.** Live trading is not implemented in this build. No exchange credentials are used, and
 the optional Alpaca keys must be for a paper account (AXON refuses anything else).

@@ -345,7 +345,8 @@ export interface GateSide {
 }
 /**
  * The market breadth gate's record (market-gate.ts), from the first signal it held back: the live-strategy setups it
- * stopped, followed as if taken, next to the setups it let through (routed to an order) over the same days. Both sides
+ * stopped, followed as if taken, next to the setups it let through (routed to an order, or on the demo, which places
+ * none, ready to be; one coin can then count twice) over the same days. Both sides
  * are shadow results (same fills and costs) in R at the venue AXON trades, so they compare like for like; the let-through
  * side can differ a little from the TRADES page (an order that rested unfilled, a shadow voided on a data gap).
  * The bot holds one position per coin (risk.ts already_holding), so a held-back setup whose entry falls while the bot
@@ -356,7 +357,7 @@ export function gateRecord(price: (instrument: string) => number | null): { sinc
   const db = getDb();
   const first = db.query("SELECT MIN(ts) AS t FROM shadow_trades WHERE blocked_by='market_breadth'").get() as { t: number | null } | null;
   if (!first?.t) return null;
-  const rows = db.query("SELECT * FROM shadow_trades WHERE ts >= ? AND status != 'void' AND (blocked_by='market_breadth' OR outcome='traded')")
+  const rows = db.query("SELECT * FROM shadow_trades WHERE ts >= ? AND status != 'void' AND (blocked_by IN ('market_breadth','signals_only') OR outcome='traded')")
     .all(first.t) as Row[];
   const closedR = (r: Row) => (VENUE === 'futures' ? r.r_mult_fut ?? r.r_mult : r.r_mult);
   const markR = (r: Row) => {
@@ -390,7 +391,7 @@ export function gateRecord(price: (instrument: string) => number | null): { sinc
     w.push({ from: t, to: r.exit_t ?? Infinity });
     busy.set(r.instrument, w);
   }
-  return { since: first.t, held: side(kept, overlap), taken: side(rows.filter((r) => r.outcome === 'traded')) };
+  return { since: first.t, held: side(kept, overlap), taken: side(rows.filter((r) => r.blocked_by !== 'market_breadth')) };
 }
 
 /** Everything the BOT page shows: totals, per strategy, per blocking rule, and the latest shadows. */

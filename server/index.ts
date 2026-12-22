@@ -40,7 +40,7 @@ const PORT = Number(process.env.AXON_PORT ?? 7340);
 const HOST = process.env.AXON_HOST ?? '127.0.0.1';
 const gate = createGate();
 // Fail closed: a server reachable beyond this machine must have a strong dashboard password, unless it is the public
-// read-only demo (AXON_DEMO=1), where the API refuses every change and no broker keys are loaded.
+// read-only demo (AXON_DEMO=1), where the API refuses every change, nothing trades and no broker keys are loaded.
 const DEMO = isDemo();
 if (DEMO && process.env.AXON_ALPACA?.toLowerCase() !== 'off') {
   console.error('AXON_DEMO=1 needs AXON_ALPACA=off: a public demo must never mirror to a broker account. Refusing to start.');
@@ -108,6 +108,12 @@ log('info', 'boot', `AXON listening on http://${HOST}:${PORT}`);
 async function main() {
   startLogCap(); // first: a runaway log must never fill the disk
   await boot.run('db', async () => { const r = openDb(); return ['ok', `schema v${r.version}${r.migrated ? ` (${r.migrated} migration(s) applied, backup taken)` : ''}`]; });
+  // The demo trades nothing, but the paper engine still manages positions left open in its database. Its own starts
+  // empty, so an open one means it was pointed at someone's real AXON database: stop before touching it.
+  if (DEMO && (getDb().query("SELECT COUNT(*) AS n FROM positions WHERE status='open'").get() as { n: number }).n) {
+    console.error('AXON_DEMO=1 found open positions in this database (AXON_DB). The demo needs its own empty database. Refusing to start.');
+    process.exit(1);
+  }
   await boot.run('paper', async () => { const r = paper.init(); startReviews(); return ['ok', `${r.positions} open paper position(s); ${r.recoveredOrders} in-flight order(s) cancelled (not retried); kill switch ${paper.killed ? 'ON' : 'off'}; policy v${paper.policyVersion}`]; });
   await boot.run('registry', async () => ['ok', `${ASSET_IDS.length} assets, ${INSTRUMENTS.length} instruments across 4 venues`]);
 
@@ -178,8 +184,8 @@ async function main() {
 
   await boot.run('strategies', async () => {
     seedStrategies();
-    if (DEMO) { // a fresh database seeds these as research; the demo runs them like the live bot does
-      for (const x of listStrategies()) if (DEMO_STRATEGIES.includes(x.id) && x.stage === 'research') setStrategyStage(x.id, 'paper', 'demo (same strategies as the live bot)');
+    if (DEMO) { // a fresh database seeds these as research; the demo shows their signals too (it places no trades)
+      for (const x of listStrategies()) if (DEMO_STRATEGIES.includes(x.id) && x.stage === 'research') setStrategyStage(x.id, 'paper', 'demo: signals only');
     }
     const s = listStrategies();
     return ['ok', `${s.length} strategies; paper-approved: ${s.filter((x) => x.approved_modes.includes('paper')).map((x) => `${x.id}@${x.version}`).join(', ')}`];

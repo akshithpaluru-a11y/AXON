@@ -23,7 +23,7 @@
 // LIVE TRADING IS NOT IMPLEMENTED IN THIS BUILD: there is no code path that sends orders to an exchange.
 import type { Mode, Trade } from '../../shared/types';
 import { getDb, audit, getSetting, setSetting, j, pj } from '../core/db';
-import { Bus, log, now, uid, round } from '../core/util';
+import { Bus, isDemo, log, now, uid, round } from '../core/util';
 import { instrumentById, primaryId } from '../core/registry';
 import { hub } from '../market/hub';
 import { walkBook } from '../market/book';
@@ -185,6 +185,8 @@ class PaperEngine {
 
   /** Submit an entry. Runs the independent risk gate; only approved orders reach the simulated venue. */
   async submitEntry(req: EntryRequest): Promise<{ orderId: string; decision: RiskDecision }> {
+    // The agent stops demo signals before this point; nothing else may open a trade there either.
+    if (isDemo()) throw new Error('the public demo places no trades');
     const { intent } = req;
     const db = getDb();
     const eq = this.equity();

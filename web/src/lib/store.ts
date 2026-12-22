@@ -16,6 +16,7 @@ export interface State {
   jobs: Job[];
   health: any[];
   killed: boolean;
+  demo: boolean;                // the public demo: no trades, buttons off (server: AXON_DEMO=1)
   equity: { equity: number; cash: number; unrealized: number; exposure: number; realized: number } | null;
   ordersTick: number;           // bumps on any order/fill/position event so tables refetch
   market: any | null;
@@ -25,7 +26,7 @@ export interface State {
 }
 
 let state: State = {
-  wsConnected: false, boot: null, tickers: {}, intel: [], jobs: [], health: [], killed: false, equity: null, ordersTick: 0,
+  wsConnected: false, boot: null, tickers: {}, intel: [], jobs: [], health: [], killed: false, demo: false, equity: null, ordersTick: 0,
   market: null, instruments: null, selected: localStorage.getItem('axon.sel') ?? 'coinbase:BTC-USD', page: localStorage.getItem('axon.page') ?? 'MKT',
 };
 const listeners = new Set<() => void>();
@@ -60,6 +61,7 @@ export function startStore() {
 }
 
 async function hydrate() {
+  void api('/system').then((s) => setState({ demo: s?.demo === true })).catch(() => {}); // on its own: a failure below must not hide it
   try {
     const [inst, tk, intel, health, market, jobs] = await Promise.all([api('/instruments'), api('/tickers'), api('/intel?limit=400'), api('/health'), api('/market'), api('/agents/jobs?limit=200')]);
     setState({
@@ -68,6 +70,9 @@ async function hydrate() {
     });
   } catch { /* server still booting; retried on 'ready' */ }
 }
+
+/** True on the public demo, which shows live prices and signals but places no trades. */
+export const useDemo = () => useStore((s) => s.demo);
 
 /** Poll a REST endpoint. `deps` re-trigger immediately. Returns data, error and a manual reload. */
 export function usePoll<T = any>(path: string | null, ms = 5000, deps: unknown[] = []) {

@@ -7,7 +7,7 @@ import { barBus, bars, lastBarAge } from '../analytics/bars';
 import { computeFeatures } from '../analytics/features';
 import { hub } from '../market/hub';
 import { getDb, getSetting, setSetting, j } from '../core/db';
-import { now, sha, uid, log } from '../core/util';
+import { isDemo, now, sha, uid, log } from '../core/util';
 import { primaryId, ASSET_IDS } from '../core/registry';
 import { historyForResearch } from '../market/candles';
 import { strategyById, type StrategySignal } from '../trading/strategies';
@@ -292,7 +292,7 @@ async function onBarClose(asset: string, tf: string) {
   }
 }
 
-async function route(asset: string, tf: string, s: ReturnType<typeof listStrategies>[number], sig: StrategySignal) {
+export async function route(asset: string, tf: string, s: ReturnType<typeof listStrategies>[number], sig: StrategySignal) {
   const instrument = primaryId(asset);
   const short = sig.direction === 'short';
   const scored = scoreSignal(asset, s, sig.direction);
@@ -339,6 +339,11 @@ async function route(asset: string, tf: string, s: ReturnType<typeof listStrateg
   if (short ? ref <= sig.target || ref >= sig.stop : ref >= sig.target || ref <= sig.stop) {
     const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: `price ${ref} already outside stop/target`, parts } });
     return { summary: `${asset} ${s.id} rejected: price moved past levels`, candId: cid };
+  }
+  // The public demo stops here: the signal passed everything above and is shown, but no order follows, not even on paper.
+  if (isDemo()) {
+    const cid = recordCandidate({ ...base, status: 'rejected', reasons: { reject: 'signals_only: the demo places no trades', parts } });
+    return { summary: `${asset} ${s.id} score ${scored.score}: signal only, the demo places no trades`, candId: cid };
   }
   const candId = recordCandidate({ ...base, status: 'routed', reasons: { parts } });
   const clientOrderId = 'ax-' + sha(`${s.id}|${instrument}|${sig.barTime}`).slice(0, 20);

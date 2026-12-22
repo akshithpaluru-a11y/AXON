@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { usePoll, useStore } from '../lib/store';
+import { usePoll, useStore, useDemo } from '../lib/store';
 import { post } from '../lib/api';
 import { px, pct, usd, cls, num, tUtc, dUtc, bps, sym, qty, ok } from '../lib/fmt';
 import { Card, Badge, OrderBadge, OrderType } from '../components/Layout';
@@ -62,6 +62,7 @@ export function ExecPage() {
 
 export function RiskPage() {
   const tick = useStore((s) => s.ordersTick);
+  const demo = useDemo();
   const { data, reload } = usePoll<any>('/risk', 4000, [tick]);
   const [edit, setEdit] = useState<Record<string, string>>({});
   const [note, setNote] = useState('');
@@ -79,7 +80,7 @@ export function RiskPage() {
   };
   return (
     <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gridTemplateRows: 'auto 1fr', height: '100%', padding: 6 }}>
-      <Card title="Account & limits" right={<>{data.killed ? <Badge s="fail">KILL SWITCH ON</Badge> : <Badge s="ok">trading allowed</Badge>}<button className={data.killed ? 'on' : 'danger'} onClick={() => void post('/risk/kill', { on: !data.killed }).then(reload)}>{data.killed ? 'release' : 'engage kill'}</button><button className="danger" onClick={() => { if (confirm('Flatten all paper positions?')) void post('/risk/flatten').then(reload); }}>flatten all</button></>}>
+      <Card title="Account & limits" right={<>{data.killed ? <Badge s="fail">KILL SWITCH ON</Badge> : demo ? <Badge s="idle">no trades on this demo</Badge> : <Badge s="ok">trading allowed</Badge>}<button className={data.killed ? 'on' : 'danger'} onClick={() => void post('/risk/kill', { on: !data.killed }).then(reload)}>{data.killed ? 'release' : 'engage kill'}</button><button className="danger" onClick={() => { if (confirm('Flatten all paper positions?')) void post('/risk/flatten').then(reload); }}>flatten all</button></>}>
         <div className="row" style={{ alignItems: 'stretch' }}>
           <div className="stat"><span className="k">Equity</span><span className="v">{usd(a.equity)}</span></div>
           <div className="stat"><span className="k">Peak</span><span className="v">{usd(a.peak)}</span></div>

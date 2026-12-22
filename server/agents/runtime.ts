@@ -2,7 +2,7 @@
 // pause/resume, configurable cadence and monitored assets. Status shown in the UI is read from here; nothing
 // is simulated. Agents have an explicit tool allow-list; no agent holds exchange credentials.
 import { getDb, j, audit, getSetting, setSetting } from '../core/db';
-import { Bus, log, now, uid } from '../core/util';
+import { Bus, isDemo, log, now, uid } from '../core/util';
 import { ASSET_IDS } from '../core/registry';
 
 export type AgentStatus = 'idle' | 'running' | 'paused' | 'blocked' | 'error' | 'disabled';
@@ -67,7 +67,7 @@ export class AgentRuntime {
       status: blocked ? 'blocked' : this.cfg.paused ? 'paused' : this.status, blockedReason: blocked,
       activeTask: this.activeTask, lastTask: this.lastTask, lastHeartbeat: this.lastHeartbeat,
       runs: this.runs, errors: this.errors, signals: this.signals, avgMs: this.avgMs, p95Ms: this.p95(), cpuMs: Math.round(this.cpuMs),
-      errorLog: this.errorLog.slice(-10), cfg: this.cfg, canTrade: this.def.canTrade,
+      errorLog: this.errorLog.slice(-10), cfg: this.cfg, canTrade: this.def.canTrade && !isDemo(),
     };
   }
   private p95() { if (!this.durations.length) return null; const s = [...this.durations].sort((a, b) => a - b); return s[Math.floor(s.length * 0.95)] ?? s.at(-1)!; }
