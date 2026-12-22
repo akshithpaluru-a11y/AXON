@@ -61,8 +61,11 @@ describe('alpaca mirror: a failed start', () => {
       const before = subs();
       const m = AlpacaMirror.fromEnv(env, fetch, { pollMs: 60_000, retryMs: 5, retryMaxMs: 40 });
       mirrors.push(m);
+      let ready = 0;
+      m.onReady = () => { ready++; };
       await m.start();
       expect(m.state).toBe('error');
+      expect(ready).toBe(0);
       expect(m.reason).toContain('Unable to connect');
       expect(m.reason).toContain('trying again');
       expect(subs()).toBe(before); // nothing subscribed while it is not connected
@@ -76,6 +79,7 @@ describe('alpaca mirror: a failed start', () => {
       expect(subs()).toBe(before + 2);
       expect(intervals).toBe(1);
       expect(f.accountCalls).toBe(3);
+      expect(ready).toBe(1); // told once, so the startup line can turn from fail to ok
       m.stop();
       expect(subs()).toBe(before);
     } finally { (globalThis as any).setInterval = realSetInterval; }

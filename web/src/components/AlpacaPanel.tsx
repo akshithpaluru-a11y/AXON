@@ -97,7 +97,7 @@ function TrendTable({ t }: { t: any }) {
                 <td className={`r ${cls(r.unrealized)}`}>{usd(r.unrealized)}</td>
                 <td className={`r ${cls(r.realized)}`}>{usd(r.realized)}</td>
                 <td className={`r ${cls(ret(r))}`}>{pct(ret(r), 1)}</td>
-                <td className={`r ${cls(r.holdOnly?.ret)}`} title={r.holdOnly ? `since the close of ${r.holdOnly.since}` : undefined}>{pct(r.holdOnly?.ret, 1)}</td>
+                <td className={`r ${cls(r.holdOnly?.ret)}`} title={r.holdOnly ? `since the open of ${r.holdOnly.since}` : undefined}>{pct(r.holdOnly?.ret, 1)}</td>
               </tr>
             );
           })}

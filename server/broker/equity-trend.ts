@@ -51,7 +51,8 @@ export const brokerSymbol = (s: string) => s.replace('-', '.');
 const KEY = 'equity_trend';
 const DONE = new Set(['filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day', 'stopped', 'suspended']);
 
-export type Daily = { d: string; c: number; raw: number };
+/** One day: c adjusted for dividends and splits, raw the split-adjusted close, o the split-adjusted open (if Yahoo has it). */
+export type Daily = { d: string; c: number; raw: number; o?: number };
 /** A stock split on New York date d: each old share became `ratio` shares (10 for a 10-for-1, 0.1 for a 1-for-10). */
 export type Split = { d: string; ratio: number };
 export type Signal = { date: string; close: number; raw: number; sma: number; gap: number; above: boolean | null };
@@ -60,9 +61,10 @@ type Pending = { clientId: string; id: string | null; side: 'buy' | 'sell'; qty:
 export type TrendTrade = { symbol: string; side: 'buy' | 'sell'; qty: number; price: number; ts: number; signalDate: string; pnl: number | null };
 interface Saved {
   started: number | null;
-  /** first close seen for each name: the hold-only comparison starts here. `raw` is only a fallback: Yahoo restates
-   *  old closes after a split, so the close for `date` is read from the fetched bars whenever they still cover it. */
-  base: Record<string, { date: string; raw: number }>;
+  /** first close seen for each name. The hold-only comparison buys at the next session's open (openDate), the first
+   *  price anyone could have paid after it. `raw` and `open` are only fallbacks: Yahoo restates old prices after a
+   *  split, so both are read from the fetched bars whenever they still cover `date`. */
+  base: Record<string, { date: string; raw: number; open?: number; openDate?: string }>;
   held: Record<string, Holding>;
   open: Record<string, Pending>;
   attempts: Record<string, number>;
@@ -128,7 +130,8 @@ export async function yahooDaily(symbol: string, fetcher: FetchLike = fetch): Pr
   for (let i = 0; i < res.timestamp.length; i++) {
     const raw = q.close[i], c = adj[i];
     if (raw == null || c == null || !(raw > 0)) continue;
-    bars.push({ d: nyClock(res.timestamp[i] * 1000).date, c, raw });
+    const o = q.open?.[i];
+    bars.push({ d: nyClock(res.timestamp[i] * 1000).date, c, raw, ...(o > 0 ? { o } : {}) });
   }
   const splits: Split[] = [];
   for (const x of Object.values<any>(res.events?.splits ?? {})) {
@@ -164,6 +167,8 @@ export class EquityTrend {
   /** bumped by stop(), so a start still in flight knows it was called off */
   private runs = 0;
   private paused = false;
+  /** called each time a start succeeds, a retried one included (boot shows it on its status line) */
+  onReady: (() => void) | null = null;
 
   constructor(private client: AlpacaClient | null, private fetcher: FetchLike = fetch, private clock: () => number = now, opts: Opts = {}) {
     this.sleeves = opts.sleeves ?? TREND.sleeves;
@@ -213,6 +218,7 @@ export class EquityTrend {
       const etfs = this.sleeves.filter((x) => INDEX_ETFS.includes(x.symbol)), stocks = this.sleeves.length - etfs.length;
       this.reason = `200-day trend on ${[etfs.map((x) => x.symbol).join(' and '), stocks ? `${stocks} big stocks` : ''].filter(Boolean).join(' plus ')}, Alpaca paper`;
       if (this.autoPoll) this.timer = setInterval(() => void this.check(), TREND.checkMs);
+      this.onReady?.();
     } catch (e) {
       this.state = 'error'; this.reason = (e as Error).message; this.note(e);
       // Before, one failed start (a network blip at boot) left the runner off until the next restart.
@@ -261,7 +267,11 @@ export class EquityTrend {
         if (watching) continue;
         if (sig && !s.base[sym]) s.base[sym] = { date: sig.date, raw: sig.raw };
         const baseNow = s.base[sym] ? this.closeOn(sym, s.base[sym].date) : null;
-        if (baseNow) s.base[sym].raw = baseNow; // the fallback follows Yahoo's restated close while the bars still cover it
+        if (baseNow) { // the fallbacks follow Yahoo's restated prices while the bars still cover them
+          s.base[sym].raw = baseNow;
+          const from = this.holdFrom(sym, s.base[sym], sig?.date ?? '');
+          if (from) { s.base[sym].open = from.price; s.base[sym].openDate = from.date; }
+        }
         if (s.open[sym]) await this.settle(s, sym);
         this.applySplits(s, sym);
         if (killed && s.open[sym]?.side === 'buy') await this.cancelQueuedBuy(s, sym);
@@ -323,6 +333,18 @@ export class EquityTrend {
 
   /** The split-adjusted close on one date, from the cached bars, if they still cover it. */
   private closeOn(sym: string, date: string) { return this.daily.get(sym)?.bars.find((b) => b.d === date)?.raw ?? null; }
+
+  /**
+   * Where "just holding" starts: the first open after the start date's close, up to `upTo` (the last closed day), or null
+   * before there is one. The rule's own first orders fill just after that open. Starting from the close before it handed
+   * holding an overnight jump nobody could have bought (MSFT closed at 452.15 on Dec 18 and opened at 460.55 on Dec 21).
+   */
+  private holdFrom(sym: string, b: Saved['base'][string], upTo: string): { date: string; price: number } | null {
+    const close = this.closeOn(sym, b.date);
+    if (close === null) return b.open && b.openDate ? { date: b.openDate, price: b.open } : { date: b.date, price: b.raw };
+    const first = this.daily.get(sym)!.bars.find((x) => x.d > b.date);
+    return first && first.d <= upTo ? { date: first.d, price: first.o ?? close } : null;
+  }
 
   /**
    * Scale a holding by each split after the day it was bought (and up to `upTo`, a New York date). Alpaca changes the
@@ -427,7 +449,7 @@ export class EquityTrend {
     const buysPaused = this.state === 'ready' && killSwitchOn();
     const rows = this.sleeves.map(({ symbol: sym, usd }) => {
       const sig = this.signals[sym] ?? null, h = s.held[sym] ?? null, b = s.base[sym] ?? null;
-      const base = b ? this.closeOn(sym, b.date) ?? b.raw : null; // today's split terms when the bars cover the date
+      const from = b && sig ? this.holdFrom(sym, b, sig.date) : null;
       return {
         symbol: sym, kind: INDEX_ETFS.includes(sym) ? 'etf' : 'stock', usd, signal: sig,
         want: sig?.above === true ? 'hold' : sig?.above === false ? 'out' : null,
@@ -436,7 +458,7 @@ export class EquityTrend {
         held: h, value: h && sig ? h.qty * sig.raw : null, unrealized: h && sig ? (sig.raw - h.avg) * h.qty : null,
         pending: s.open[sym] ? { side: s.open[sym].side, qty: s.open[sym].qty, since: s.open[sym].ts } : null,
         realized: s.realizedBy[sym] ?? 0,
-        holdOnly: b && sig && base ? { since: b.date, ret: sig.raw / base - 1 } : null,
+        holdOnly: sig && from ? { since: from.date, ret: sig.raw / from.price - 1 } : null,
       };
     });
     const sum = (xs: (number | null)[]) => xs.reduce<number>((a, x) => a + (x ?? 0), 0);
@@ -449,7 +471,7 @@ export class EquityTrend {
       totals: {
         slots: rows.length, slotUsd: slots, ruleSaysHold: rows.filter((r) => r.want === 'hold').length, holding: rows.filter((r) => r.held).length,
         invested: sum(rows.map((r) => r.value)), realized, unrealized, ruleReturn: (realized + unrealized) / slots,
-        /** buying every slot's dollars at the first close seen and holding, weighted by slot size like ruleReturn
+        /** buying every slot's dollars at the first open after the start and holding, weighted by slot size like ruleReturn
          *  (a plain average made each $2k stock count as much as SPY's $10k) */
         holdOnly: basedUsd ? sum(based.map((r) => r.usd * r.holdOnly!.ret)) / basedUsd : null,
       },

@@ -82,6 +82,9 @@ export class AlpacaMirror {
     return m;
   }
 
+  /** called each time a start succeeds, a retried one included (boot shows it on its status line) */
+  onReady: (() => void) | null = null;
+
   get configured() { return this.client !== null; }
 
   /** Verify the paper account, load crypto trading rules, clean up after a previous process, then follow AXON. */
@@ -115,6 +118,7 @@ export class AlpacaMirror {
       );
       if (this.opts.autoPoll !== false) this.timer = setInterval(() => { if (!this.tickQueued) void this.tick(); }, this.opts.pollMs ?? 2000);
       log('info', 'alpaca', this.reason);
+      this.onReady?.();
     } catch (e) {
       this.state = 'error';
       this.reason = (e as Error).message;

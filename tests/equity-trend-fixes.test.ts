@@ -20,6 +20,7 @@ function fakeWorld() {
   const w = {
     end: '2026-12-18',
     closes: {} as Record<string, number[]>,
+    opens: {} as Record<string, Record<string, number>>, // by date; a symbol without any gets no opens at all
     /** Yahoo split events: date (New York) and the ratio as numerator:denominator */
     splits: {} as Record<string, { date: string; numerator: number; denominator: number }[]>,
     positions: [] as { symbol: string; qty: string; avg_entry_price: string }[],
@@ -33,7 +34,7 @@ function fakeWorld() {
       w.yahooUrls.push(url);
       const sym = decodeURIComponent(u.pathname.split('/').pop()!), c = w.closes[sym], days = weekdays(c.length, w.end);
       const ev = Object.fromEntries((w.splits[sym] ?? []).map((x) => { const ts = Date.parse(`${x.date}T14:30:00Z`) / 1000; return [String(ts), { date: ts, numerator: x.numerator, denominator: x.denominator, splitRatio: `${x.numerator}:${x.denominator}` }]; }));
-      return json({ chart: { result: [{ timestamp: days.map((d) => Date.parse(`${d}T14:30:00Z`) / 1000), events: { splits: ev }, indicators: { quote: [{ close: c }], adjclose: [{ adjclose: c }] } }] } });
+      return json({ chart: { result: [{ timestamp: days.map((d) => Date.parse(`${d}T14:30:00Z`) / 1000), events: { splits: ev }, indicators: { quote: [{ close: c, ...(w.opens[sym] ? { open: c.map((_, i) => w.opens[sym][days[i]] ?? null) } : {}) }], adjclose: [{ adjclose: c }] } }] } });
     }
     if (u.pathname === '/v2/account') {
       w.accountCalls++;
@@ -181,6 +182,34 @@ describe('the "just holding" benchmark', () => {
     expect(s.totals.holdOnly!).toBeCloseTo(0.0667, 4);
     expect(saved().base.AAA.raw).toBe(100); // the stored fallback follows the restated close
   });
+
+  test('starts at the first open after the start, not at the close before it that nobody could buy', async () => {
+    const { w, fetcher } = fakeWorld();
+    let clock = at1630('2026-12-18');
+    w.closes.AAA = ramp(250, 80, 100);
+    w.opens.AAA = { '2026-12-18': 97 };
+    const t = make(fetcher, () => clock, [{ symbol: 'AAA', usd: 10_000 }]);
+    await t.start({ autoPoll: false });
+    await t.check();
+    expect(t.status().symbols[0].holdOnly).toBeNull(); // Friday's close: nothing could have been bought yet
+    expect(t.status().totals.holdOnly).toBeNull();
+
+    w.end = '2026-12-21'; w.closes.AAA = [...ramp(250, 80, 100), 104]; w.opens.AAA['2026-12-21'] = 103;
+    clock = Date.parse('2026-12-21T16:00:00Z'); // Monday 11:00 in New York: the open is known, the last close is still Friday's
+    await t.check();
+    expect(t.status().symbols[0].holdOnly).toBeNull();
+
+    clock = at1630('2026-12-21');
+    await t.check();
+    expect(t.status().symbols[0].holdOnly).toEqual({ since: '2026-12-21', ret: 104 / 103 - 1 }); // not the +4% from Friday's close
+    expect(saved().base.AAA).toEqual({ date: '2026-12-18', raw: 100, open: 103, openDate: '2026-12-21' });
+
+    // two years on the fetched bars no longer reach back that far: the stored open takes over
+    w.end = '2029-01-05'; w.closes.AAA = ramp(250, 150, 206); w.opens.AAA = {};
+    clock = at1630('2029-01-05');
+    await t.check();
+    expect(t.status().symbols[0].holdOnly).toEqual({ since: '2026-12-21', ret: 206 / 103 - 1 });
+  });
 });
 
 describe('closed P&L', () => {
@@ -270,8 +299,11 @@ describe('a failed start', () => {
     (globalThis as any).setInterval = (...a: any[]) => { intervals++; return (realSetInterval as any)(...a); };
     try {
       const t = make(fetcher, () => at1630('2026-12-18'), [{ symbol: 'SPY', usd: 10_000 }], { retryMs: 5, retryMaxMs: 40 });
+      let ready = 0;
+      t.onReady = () => { ready++; };
       await t.start();
       expect(t.state).toBe('error');
+      expect(ready).toBe(0);
       expect(t.reason).toContain('trying again');
       await Promise.all([t.start(), t.start()]); // overlapping starts share one attempt
       for (let i = 0; i < 100 && t.state !== 'ready'; i++) await Bun.sleep(5);
@@ -282,6 +314,7 @@ describe('a failed start', () => {
       await t.start(); // a later start while running adds nothing
       expect(intervals).toBe(1);
       expect(w.sent).toHaveLength(1); // the retry ran its own first check
+      expect(ready).toBe(1); // told once, so the startup line can turn from fail to ok
     } finally { (globalThis as any).setInterval = realSetInterval; }
   });
 

@@ -193,6 +193,9 @@ async function main() {
     return ['ok', `worker backtest on ${b.length} bars in ${now() - t0}ms (${r.metrics.trades} trades); isolated, no network`];
   });
 
+  // A start that fails here is retried in the background; without these its line would say "fail" after it came good.
+  alpacaMirror.onReady = () => boot.setStatus('alpaca', 'ok', alpacaMirror.status().reason);
+  equityTrend.onReady = () => boot.setStatus('stocks', 'ok', equityTrend.status().reason);
   // Before the agents start, so the mirror sees their first decisions.
   await boot.run('alpaca', async () => {
     await alpacaMirror.start();

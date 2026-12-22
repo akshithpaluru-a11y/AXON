@@ -93,7 +93,7 @@ export function StocksPage() {
           {watch ? <Kpi k="Orders" v="none" s="this copy has no broker keys, so it only shows the signals" /> : <>
             <Kpi k="Holding" v={T.holding ?? '—'} s={`${usd(T.invested, 0)} in shares${queued ? ` · ${queued} order${queued === 1 ? '' : 's'} queued` : ''}`} />
             <Kpi k="Paper P&L" v={<span className={cls((T.realized ?? 0) + (T.unrealized ?? 0))}>{money((T.realized ?? 0) + (T.unrealized ?? 0))}</span>} s={`${pct(T.ruleReturn)} of ${usd(T.slotUsd, 0)} in slots`} />
-            <Kpi k="Just holding all" v={<span className={cls(T.holdOnly)}>{pct(T.holdOnly)}</span>} s="every slot bought at the first close and held" />
+            <Kpi k="Just holding all" v={<span className={cls(T.holdOnly)}>{pct(T.holdOnly)}</span>} s="bought at the first open and held" />
           </>}
           <Kpi k="Last close" v={lastDate ?? '—'} s={`checked ${ago(t.lastCheck)} ago · next after 4:20pm NY`} />
           {t.lastError && <Kpi k="Last error" v={<span className="dn">{ago(t.lastError.ts)} ago</span>} s={t.lastError.msg.slice(0, 80)} />}
