@@ -18,6 +18,7 @@ import { backtest, DEFAULT_BT, WINDOW, type SignalCache } from '../server/tradin
 import { strategyById } from '../server/trading/strategies';
 import { HISTORY_COINS, loadHistory } from '../server/trading/history';
 import { EXEC, SLIPPAGE_BPS } from '../server/trading/exec-config';
+import { rng } from './lib/rng';
 
 const ID = 'failed_breakout_1h', H = 3_600_000, DAY = 24 * H, CUT = 0.3;
 const s = strategyById.get(ID)!, slip = SLIPPAGE_BPS / 1e4;
@@ -74,7 +75,7 @@ const halves = (x: T[]) => `${f(avg(x.filter((y) => y.t < mid)))} / ${f(avg(x.fi
 const group = <K>(x: T[], key: (y: T) => K) => { const m = new Map<K, T[]>(); for (const y of x) { const k = key(y); const g = m.get(k); if (g) g.push(y); else m.set(k, [y]); } return m; };
 function range(x: T[], n = 2000) {
   const days = [...group(x, (y) => Math.floor(y.t / DAY)).values()].map((v) => [v.reduce((q, y) => q + y.r, 0), v.length]);
-  let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648; // fixed seed: same answer every run
+  const rnd = rng(7);
   const means = Array.from({ length: n }, () => { let a = 0, c = 0; for (let j = 0; j < days.length; j++) { const d = days[Math.floor(rnd() * days.length)]; a += d[0]; c += d[1]; } return a / c; }).sort((p, q) => p - q);
   return `90% range ${f(means[Math.floor(n * 0.05)])} to ${f(means[Math.floor(n * 0.95)])}, below zero in ${((means.filter((v) => v < 0).length / n) * 100).toFixed(0)}%`;
 }

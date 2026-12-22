@@ -1,7 +1,11 @@
 // What an account trading a list of replayed trades would have made, with the bot's real limits. Shared by the research
 // scripts. Before Dec 22 they multiplied (1 + risk x R) over every trade in turn, as if each trade were sized on the
 // profits of trades still open beside it, and capped only the number of positions. That overstated returns (the
-// live setup read +100% over two years instead of about +52%).
+// live setup read +100% over two years instead of about +47%).
+//
+// Times are the open of the bar a thing happened in, so a trade that ends in the same bar another begins was still open
+// when that one's order went in: its room and its result count from the next bar on. (Until later on Dec 22 they counted
+// at once, which flattered busy mixes most: the shorts always on read +76% instead of about +51%.)
 //
 // Here a trade is sized on booked equity when it opens, its result is booked when it closes, and it is refused when the
 // account is full: 20 open, one per coin, one position at most 15% of equity, all of them together at most 100%.
@@ -17,10 +21,10 @@ function pass(ts: AccountTrade[], caps: Caps, order: number[], period?: (t: numb
   const idx = ts.map((_, i) => i).sort((a, b) => ts[a].entryT - ts[b].entryT || order[a] - order[b]);
   let eq = 1, peak = 1, dd = 0, n = 0;
   const open: { t: AccountTrade; notional: number }[] = [], edges = new Map<string, { from: number; to: number }>();
-  const settle = (upTo: number) => {
+  const settle = (start: number) => {
     for (;;) {
       let k = -1;
-      for (let i = 0; i < open.length; i++) if (open[i].t.exitT <= upTo && (k < 0 || open[i].t.exitT < open[k].t.exitT)) k = i;
+      for (let i = 0; i < open.length; i++) if (open[i].t.exitT < start && (k < 0 || open[i].t.exitT < open[k].t.exitT)) k = i;
       if (k < 0) return;
       const { t, notional } = open.splice(k, 1)[0], before = eq;
       eq += notional * t.stopFrac * t.r;
