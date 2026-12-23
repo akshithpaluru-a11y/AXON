@@ -3,7 +3,8 @@
 // rule that buys. Source: Binance's public market-data API (no key), every coin ever quoted in USDT there, 200-odd of them
 // since dropped. Stablecoins, other currencies, gold, wrapped copies, leveraged tokens and tokenized stocks are left out.
 //   1. daily bars for all of them (tf 1d)       2. hourly bars (tf 1h) for each coin while it was among the 40 most traded
-//      by dollar volume over the 30 days before, from 65 days earlier (the bot's 50-day average needs them) to 10 days after
+//      by dollar volume over the 30 days before, from 65 days earlier (the bot's 50-day average needs them) to 23 days after
+//      (a trade held for a week may run three)
 // v is dollar volume / close, so close x v gives the dollars traded.
 //   bun scripts/fetch-fair.ts          data/history-binance.db, about 10 minutes the first time; run again to resume or extend
 import { Database } from 'bun:sqlite';
@@ -30,7 +31,9 @@ async function get(path: string): Promise<any> {
 /** All bars in [a, z), oldest first. Binance skips straight to the first bar after startTime, so gaps cost nothing. */
 async function span(asset: string, tf: '1h' | '1d', a: number, z: number) {
   if (db.query('SELECT 1 FROM done WHERE asset=? AND tf=? AND a<=? AND z>=?').get(asset, tf, a, z)) return;
-  for (let t = a; t < z; ) {
+  // the start of this stretch may be here already, from a run that ended sooner
+  const had = db.query('SELECT max(z) z FROM done WHERE asset=? AND tf=? AND a<=? AND z>?').get(asset, tf, a, a) as { z: number | null };
+  for (let t = had.z ?? a; t < z; ) {
     const k = (await get(`/klines?symbol=${encodeURIComponent(asset)}USDT&interval=${tf}&startTime=${t}&endTime=${z - 1}&limit=1000`)) as any[];
     const rows = k.filter((x) => x[6] < Date.now() && +x[4] > 0); // closed bars only
     db.transaction(() => { for (const x of rows) put.run(asset, tf, x[0], +x[1], +x[2], +x[3], +x[4], +x[7] / +x[4]); })(); stored += rows.length;
@@ -62,8 +65,8 @@ for (const x of coins) {
 }
 const spans = new Map<string, [number, number][]>();
 for (const t of [...byDay.keys()].sort((a, b) => a - b)) for (const [x] of byDay.get(t)!.sort((a, b) => b[1] - a[1]).slice(0, LIST)) {
-  const v = spans.get(x) ?? spans.set(x, []).get(x)!, p = v[v.length - 1], a = Math.max(START, t - 65 * DAY), z = Math.min(END, t + 11 * DAY);
-  if (p && a <= p[1]) p[1] = z; else v.push([a, z]);
+  const v = spans.get(x) ?? spans.set(x, []).get(x)!, p = v[v.length - 1], a = Math.max(START, t - 65 * DAY), z = Math.min(END, t + 24 * DAY);
+  if (p && a <= p[1] + 7 * DAY) p[1] = z; else v.push([a, z]);
 }
 const jobs = [...spans].flatMap(([x, v]) => v.map(([a, z]) => ({ x, a, z })));
 console.log(`${spans.size} coins were ever among the ${LIST} most traded; ${Math.round(jobs.reduce((s, j) => s + (j.z - j.a) / H, 0) / 1e6 * 10) / 10}M hours to fetch`);
