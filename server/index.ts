@@ -34,6 +34,7 @@ import { startTradingAgents } from './agents/trading-agents';
 import { llmStatus } from './agents/llm';
 import { shared } from './agents/state';
 import { startPowerWatch } from './core/power';
+import { startDiskWatch } from './core/disk';
 import { existsSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 
@@ -234,6 +235,7 @@ async function main() {
   boot.finish();
   setInterval(() => paper.snapshotEquity(), 60_000);
   startPowerWatch(); // the Mac's battery: top bar badge and a log warning when it runs low
+  startDiskWatch(); // free disk space: the same, once it is nearly full
   // Bounded growth for pure logs and caches (agent job records, research candle cache); see RETENTION in core/db.
   const prune = () => {
     try { const r = pruneHistory(); if (r.jobs || r.candles || r.backtests || r.funding) log('info', 'db', `retention: removed ${r.jobs} job records, ${r.candles} cached candles, ${r.backtests} old walk-forwards, ${r.funding} old funding rates`); }

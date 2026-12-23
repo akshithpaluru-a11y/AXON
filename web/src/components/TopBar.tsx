@@ -60,6 +60,7 @@ export function TopBar() {
         <BotPulse />
         <div className="tb-item" style={{ cursor: 'pointer' }} onClick={() => goto('BOT')} title="Paper account return since start · click for bot performance"><span className="b paper">PAPER</span><span className={cls(ret)} style={{ fontWeight: 800 }}>{pct(ret)}</span></div>
         <PowerItem p={sys?.power} />
+        <DiskItem d={sys?.disk} />
         <div className="tb-item" title={health.map((h: any) => `${h.source}: ${h.status}`).join('\n')}><span className={`dot ${ws ? (bad.length ? 'stale' : 'live') : 'offline'}`} /> FEEDS {live}/{health.length}</div>
         <div className="tb-item" title={llm ? (llm.status === 'ready' ? `LLM brief synthesis: ${llm.model}. Agents remain deterministic.` : llm.reason) : 'unknown'}><span className="k">AI</span><span className={llm?.status === 'ready' ? 'up' : 'dim'}>{llm?.status === 'ready' ? 'LLM+DET' : 'DET'}</span></div>
         <div className="tb-item tb-clock" title={new Date(now).toString()}>{new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}<small>LOCAL</small></div>
@@ -77,8 +78,19 @@ function PowerItem({ p }: { p: any }) {
   const left = p.remainingMin ? `about ${Math.floor(p.remainingMin / 60)}h ${p.remainingMin % 60}m left` : 'still estimating the time left';
   return (
     <div className="tb-item" style={low ? { color: 'var(--crit)', fontWeight: 800 } : undefined}
-      title={`The Mac is running on battery: ${p.pct}%, ${left}. AXON stops when the battery runs out, as it did on Dec 19. Plug in the charger to keep the bot running.`}>
+      title={`The Mac is running on battery: ${p.pct}%, ${left}. AXON stops when the battery runs out, as it did on Dec 19 and Dec 22. Plug in the charger to keep the bot running.`}>
       <span className="k">BATTERY</span><span className={low ? '' : 'dim'}>{p.pct}%</span>
+    </div>
+  );
+}
+
+/** Shown only once the Mac's disk is nearly full: a full disk crashed AXON on Dec 15. */
+function DiskItem({ d }: { d: any }) {
+  if (!d || !(d.freeGB < d.lowGB)) return null;
+  return (
+    <div className="tb-item" style={{ color: d.freeGB < d.critGB ? 'var(--crit)' : 'var(--dn)', fontWeight: 800 }}
+      title={`Only ${d.freeGB.toFixed(1)} GB free on this Mac's disk. AXON crashes when it fills up, as it did on Dec 15. Free some space to keep the bot running.`}>
+      <span className="k">DISK</span><span>{d.freeGB.toFixed(1)} GB</span>
     </div>
   );
 }
