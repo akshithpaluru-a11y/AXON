@@ -26,13 +26,17 @@ function fakeWorld() {
     positions: [] as { symbol: string; qty: string; avg_entry_price: string }[],
     orders: new Map<string, any>(), sent: [] as any[], cancels: [] as string[], yahooUrls: [] as string[],
     accountFails: 0, accountStatus: 0, accountCalls: 0,
+    /** days the feed leaves out altogether, and days it lists without a close */
+    dropped: [] as string[], blank: [] as string[], yahooDown: false,
   };
   const json = (b: unknown, status = 200) => new Response(b === null ? '' : JSON.stringify(b), { status });
   const fetcher = async (url: string, init?: RequestInit) => {
     const u = new URL(url), method = init?.method ?? 'GET';
     if (u.host.includes('yahoo')) {
       w.yahooUrls.push(url);
-      const sym = decodeURIComponent(u.pathname.split('/').pop()!), c = w.closes[sym], days = weekdays(c.length, w.end);
+      if (w.yahooDown) return json({}, 429);
+      const sym = decodeURIComponent(u.pathname.split('/').pop()!), all = w.closes[sym], every = weekdays(all.length, w.end), kept = every.map((d, i) => ({ d, c: w.blank.includes(d) ? null : all[i] })).filter((x) => !w.dropped.includes(x.d));
+      const c = kept.map((x) => x.c), days = kept.map((x) => x.d);
       const ev = Object.fromEntries((w.splits[sym] ?? []).map((x) => { const ts = Date.parse(`${x.date}T14:30:00Z`) / 1000; return [String(ts), { date: ts, numerator: x.numerator, denominator: x.denominator, splitRatio: `${x.numerator}:${x.denominator}` }]; }));
       return json({ chart: { result: [{ timestamp: days.map((d) => Date.parse(`${d}T14:30:00Z`) / 1000), events: { splits: ev }, indicators: { quote: [{ close: c, ...(w.opens[sym] ? { open: c.map((_, i) => w.opens[sym][days[i]] ?? null) } : {}) }], adjclose: [{ adjclose: c }] } }] } });
     }
@@ -337,5 +341,137 @@ describe('a failed start', () => {
     t.stop();
     await Bun.sleep(40);
     expect(w.accountCalls).toBe(1);
+  });
+});
+
+// 2026-12-23: XOM was bought at the open on the Dec 22 close, then sold ten minutes later because the feed had lost
+// Dec 22 for a while and the Dec 21 close was a hair under the average.
+describe('a feed that loses the newest close', () => {
+  const SLOT: Sleeve[] = [{ symbol: 'XOM', usd: 2_000 }];
+  /** below the average on Mon Dec 21, above it on Tue Dec 22 */
+  const xom = () => [...ramp(248, 150, 156), 140, 160];
+  const warnings = (t: EquityTrend) => (t as any).behind as Map<string, string>;
+
+  for (const how of ['dropped', 'blank'] as const) {
+    test(`keeps the stock when the newest day is ${how}, and trades again once it is back`, async () => {
+      const { w, fetcher, fillAll } = fakeWorld();
+      w.end = '2026-12-22'; w.closes.XOM = xom();
+      let clock = at1630('2026-12-22');
+      const t = make(fetcher, () => clock, SLOT);
+      await t.start({ autoPoll: false });
+      await t.check();
+      expect(w.sent.map((o) => o.side)).toEqual(['buy']);
+
+      fillAll(158.18, '2026-12-23T14:30:01Z');
+      clock = Date.parse('2026-12-23T14:33:43Z'); w[how] = ['2026-12-22'];
+      await t.check(); await t.check();
+      expect(w.sent).toHaveLength(1); // used to sell here
+      expect(saved().held.XOM.qty).toBe(12); // the fill was still booked
+      expect(t.status().symbols[0]).toMatchObject({ want: 'hold', signal: { date: '2026-12-22' } });
+      expect(warnings(t).get('XOM')).toBe('2026-12-22');
+
+      w[how] = []; await t.check();
+      expect(w.sent).toHaveLength(1);
+      expect(warnings(t).size).toBe(0);
+
+      w.end = '2026-12-23'; w.closes.XOM = [...xom(), 140]; clock = at1630('2026-12-23');
+      await t.check();
+      expect(w.sent.map((o) => o.side)).toEqual(['buy', 'sell']); // a real close below still sells
+    });
+  }
+
+  test('remembers the newest day across a restart, also from state saved before it was kept', async () => {
+    const { w, fetcher, fillAll } = fakeWorld();
+    w.end = '2026-12-22'; w.closes.XOM = xom();
+    let clock = at1630('2026-12-22');
+    const a = make(fetcher, () => clock, SLOT);
+    await a.start({ autoPoll: false });
+    await a.check(); fillAll(158.18, '2026-12-23T14:30:01Z'); await a.check();
+    expect(saved().seen).toEqual({ XOM: '2026-12-22' });
+
+    const { seen: _, ...old } = saved();
+    setSetting('equity_trend', old);
+    clock = Date.parse('2026-12-23T14:43:00Z'); w.dropped = ['2026-12-22'];
+    const b = make(fetcher, () => clock, SLOT);
+    await b.start({ autoPoll: false });
+    await b.check();
+    expect(w.sent).toHaveLength(1);
+    expect(b.status().symbols[0]).toMatchObject({ want: null, held: { qty: 12 }, value: 12 * 140 }); // no signal, still valued
+    w.dropped = []; await b.check();
+    expect(b.status().symbols[0].want).toBe('hold');
+  });
+
+  test('a blank newest day is not acted on even by a runner that never saw it', async () => {
+    const { w, fetcher } = fakeWorld();
+    w.end = '2026-12-22'; w.closes.XOM = [...ramp(248, 150, 156), 160, 140]; w.blank = ['2026-12-22'];
+    const t = make(fetcher, () => Date.parse('2026-12-23T14:33:00Z'), SLOT);
+    await t.start({ autoPoll: false });
+    await t.check();
+    expect(w.sent).toHaveLength(0); // the older close said buy, the missing one would have said out
+    w.blank = []; await t.check();
+    expect(w.sent).toHaveLength(0);
+    expect(t.status().symbols[0].want).toBe('out');
+  });
+
+  test('a blank row for a session still trading is ignored', async () => {
+    const { w, fetcher } = fakeWorld();
+    w.end = '2026-12-23'; w.closes.XOM = [...xom(), 1]; w.blank = ['2026-12-23'];
+    const t = make(fetcher, () => Date.parse('2026-12-23T14:31:00Z'), SLOT);
+    await t.start({ autoPoll: false });
+    await t.check();
+    expect(w.sent.map((o) => o.side)).toEqual(['buy']);
+  });
+
+  test('fetches again at the next check instead of waiting out the refetch time', async () => {
+    const { w, fetcher } = fakeWorld();
+    w.end = '2026-12-22'; w.closes.XOM = xom(); w.blank = ['2026-12-22'];
+    let clock = Date.parse('2026-12-23T14:33:00Z');
+    const t = new EquityTrend(new AlpacaClient('k', 's', fetcher as any), fetcher as any, () => clock, { sleeves: SLOT, gapMs: 0, refetchMs: 6 * 3_600_000 });
+    runners.push(t);
+    await t.start({ autoPoll: false });
+    await t.check(); expect(w.yahooUrls).toHaveLength(1);
+    clock += 600_000; w.blank = []; await t.check(); expect(w.yahooUrls).toHaveLength(2);
+    clock += 600_000; await t.check(); expect(w.yahooUrls).toHaveLength(2); // healthy again: cached as usual
+    expect(w.sent.map((o) => o.side)).toEqual(['buy']);
+  });
+
+  test('with the feed failing, a queued buy is still cancelled by the kill switch and a fill is still booked, but nothing new is sent', async () => {
+    for (const killed of [true, false]) {
+      openDb(':memory:');
+      const { w, fetcher, fillAll } = fakeWorld();
+      w.end = '2026-12-22'; w.closes.XOM = xom();
+      let clock = at1630('2026-12-22');
+      const t = make(fetcher, () => clock, SLOT);
+      await t.start({ autoPoll: false });
+      await t.check();
+      expect(w.sent).toHaveLength(1);
+      clock = Date.parse('2026-12-23T11:00:00Z'); w.dropped = ['2026-12-22']; await t.check();
+      w.yahooDown = true;
+      if (killed) setSetting('kill_switch', true); else fillAll(158.18, '2026-12-23T14:30:01Z');
+      clock = Date.parse('2026-12-23T14:33:00Z'); await t.check(); await t.check();
+      expect(t.lastError?.msg).toContain('HTTP 429');
+      expect(w.cancels).toEqual(killed ? ['o1'] : []);
+      expect(saved().held.XOM?.qty).toBe(killed ? undefined : 12);
+      expect(saved().open).toEqual({});
+      if (killed) setSetting('kill_switch', false);
+      await t.check();
+      expect(w.sent).toHaveLength(1); // the buy is not sent again on a close that may be old by now
+      expect(t.status().symbols[0].want).toBe('hold'); // the last good reading stays on show
+    }
+  });
+
+  test('a split that lands while the newest close is missing does not inflate the value shown', async () => {
+    const { w, fetcher, fillAll } = fakeWorld();
+    w.end = '2026-12-22'; w.closes.XOM = xom();
+    let clock = at1630('2026-12-22');
+    const t = make(fetcher, () => clock, SLOT);
+    await t.start({ autoPoll: false });
+    await t.check(); fillAll(158, '2026-12-23T14:30:01Z');
+    clock = Date.parse('2026-12-23T14:43:00Z'); await t.check();
+    w.closes.XOM = xom().map((c) => c / 10); w.end = '2026-12-23'; w.closes.XOM.push(16); w.blank = ['2026-12-23'];
+    w.splits.XOM = [{ date: '2026-12-24', numerator: 10, denominator: 1 }];
+    clock = Date.parse('2026-12-24T14:43:00Z'); await t.check();
+    expect(w.sent).toHaveLength(1);
+    expect(t.status().symbols[0]).toMatchObject({ held: { qty: 120 }, value: 120 * 16 });
   });
 });

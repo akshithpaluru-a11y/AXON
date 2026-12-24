@@ -76,8 +76,10 @@ interface Saved {
   realizedBy: Record<string, number>;
   /** split dates already applied to each holding, so a split is never applied twice */
   splitsApplied: Record<string, string[]>;
+  /** the newest closed day the rule has already read for each name, so it never acts on an older one after it */
+  seen: Record<string, string>;
 }
-const fresh = (): Saved => ({ started: null, base: {}, held: {}, open: {}, attempts: {}, restUntil: {}, trades: [], realizedTotal: 0, realizedBy: {}, splitsApplied: {} });
+const fresh = (): Saved => ({ started: null, base: {}, held: {}, open: {}, attempts: {}, restUntil: {}, trades: [], realizedTotal: 0, realizedBy: {}, splitsApplied: {}, seen: {} });
 
 /** The saved state, brought up to date. */
 function load(): Saved {
@@ -87,6 +89,8 @@ function load(): Saved {
     s.realizedTotal = 0; s.realizedBy = {};
     for (const x of s.trades) if (x.pnl !== null) { s.realizedTotal += x.pnl; s.realizedBy[x.symbol] = (s.realizedBy[x.symbol] ?? 0) + x.pnl; }
   }
+  // Saved before `seen` existed: the day behind each name's latest order is the newest day known to have been read.
+  if (!saved.seen) { s.seen = {}; for (const x of [...s.trades, ...Object.entries(s.open).map(([symbol, o]) => ({ symbol, signalDate: o.signalDate }))]) if (x.signalDate > (s.seen[x.symbol] ?? '')) s.seen[x.symbol] = x.signalDate; }
   return s;
 }
 /** Same setting and shape the paper engine uses (paper.ts setKill); read here directly so this file never imports paper.ts. */
@@ -104,7 +108,7 @@ export function nyClock(t: number) {
   return { date: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
 }
 /** Daily bars whose session has closed: every earlier day, and today once it is AFTER_CLOSE_MIN past 16:00. */
-export function closedBars(bars: Daily[], t: number) {
+export function closedBars<T extends { d: string }>(bars: T[], t: number): T[] {
   const ny = nyClock(t);
   return bars.filter((b) => b.d < ny.date || (b.d === ny.date && ny.minutes >= 16 * 60 + TREND.afterCloseMin));
 }
@@ -118,18 +122,19 @@ export function trendSignal(bars: Daily[], n = TREND.days): Signal | null {
 /**
  * About two years of daily bars from Yahoo: c adjusted for dividends and splits (for the rule), raw for valuing shares
  * (split-adjusted over all history, so a split restates every older raw close), and the splits in that window.
+ * `blank` lists days Yahoo has a row for but no close.
  */
-export async function yahooDaily(symbol: string, fetcher: FetchLike = fetch): Promise<{ bars: Daily[]; splits: Split[] }> {
+export async function yahooDaily(symbol: string, fetcher: FetchLike = fetch): Promise<{ bars: Daily[]; splits: Split[]; blank: string[] }> {
   const r = await fetcher(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d&includeAdjustedClose=true&events=split`,
     { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`daily bars for ${symbol}: HTTP ${r.status}`);
   const res = ((await r.json()) as any)?.chart?.result?.[0];
   if (!res?.timestamp) throw new Error(`daily bars for ${symbol}: empty response`);
   const q = res.indicators.quote[0], adj: (number | null)[] = res.indicators.adjclose?.[0]?.adjclose ?? q.close;
-  const bars: Daily[] = [];
+  const bars: Daily[] = [], blank: string[] = [];
   for (let i = 0; i < res.timestamp.length; i++) {
     const raw = q.close[i], c = adj[i];
-    if (raw == null || c == null || !(raw > 0)) continue;
+    if (raw == null || c == null || !(raw > 0)) { blank.push(nyClock(res.timestamp[i] * 1000).date); continue; }
     const o = q.open?.[i];
     bars.push({ d: nyClock(res.timestamp[i] * 1000).date, c, raw, ...(o > 0 ? { o } : {}) });
   }
@@ -138,7 +143,7 @@ export async function yahooDaily(symbol: string, fetcher: FetchLike = fetch): Pr
     const ratio = Number(x?.numerator) / Number(x?.denominator);
     if (Number.isFinite(ratio) && ratio > 0 && ratio !== 1 && Number.isFinite(Number(x?.date))) splits.push({ d: nyClock(Number(x.date) * 1000).date, ratio });
   }
-  return { bars, splits: splits.sort((a, b) => a.d.localeCompare(b.d)) };
+  return { bars, splits: splits.sort((a, b) => a.d.localeCompare(b.d)), blank };
 }
 
 export type TrendState = 'off' | 'no_keys' | 'refused' | 'connecting' | 'ready' | 'watching' | 'error';
@@ -152,7 +157,9 @@ export class EquityTrend {
   signals: Record<string, Signal | null> = {};
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy: Promise<void> | null = null;
-  private daily = new Map<string, { at: number; bars: Daily[]; splits: Split[] }>();
+  private daily = new Map<string, { at: number; bars: Daily[]; splits: Split[]; blank: string[] }>();
+  /** names whose newest close is missing from the feed, and the day that is missing (logged once each) */
+  private behind = new Map<string, string>();
   private sleeves: Sleeve[];
   private gapMs: number;
   private refetchMs: number;
@@ -262,8 +269,15 @@ export class EquityTrend {
     };
     for (const { symbol: sym, usd } of this.sleeves) {
       try {
-        const sig = trendSignal(closedBars(await this.bars(sym, t), t));
-        this.signals[sym] = sig;
+        let failed = false;
+        try { await this.bars(sym, t); }
+        catch (e) { if (!this.daily.has(sym)) throw e; this.note(e, sym); failed = true; } // no new order, but one in flight is still settled or cancelled below
+        const hit = this.daily.get(sym)!, read = failed ? null : trendSignal(closedBars(hit.bars, t));
+        // Yahoo can drop the newest close for a while (it did for XOM by the open on 2026-12-23, and the day before it
+        // said "sell"). An older day is never acted on: whatever is held stays, and the bars are fetched again next check.
+        const missing = read && this.missingDay(s, sym, read.date, t), sig = missing ? null : read;
+        if (missing) hit.at = 0;
+        else if (!failed) { this.signals[sym] = sig; if (sig) s.seen[sym] = sig.date; }
         if (watching) continue;
         if (sig && !s.base[sym]) s.base[sym] = { date: sig.date, raw: sig.raw };
         const baseNow = s.base[sym] ? this.closeOn(sym, s.base[sym].date) : null;
@@ -326,9 +340,19 @@ export class EquityTrend {
       if (t - c.at < this.refetchMs && !closedSince) return c.bars;
     }
     if (this.gapMs) await Bun.sleep(this.gapMs);
-    const { bars, splits } = await yahooDaily(sym, this.fetcher);
-    this.daily.set(sym, { at: t, bars, splits });
+    const { bars, splits, blank } = await yahooDaily(sym, this.fetcher);
+    this.daily.set(sym, { at: t, bars, splits, blank });
     return bars;
+  }
+
+  /** The day the feed is missing when its newest close, `have`, is older than one already read or than a blank row; else null. */
+  private missingDay(s: Saved, sym: string, have: string, t: number): string | null {
+    const known = [s.seen[sym], this.signals[sym]?.date, ...closedBars(this.daily.get(sym)!.blank.map((d) => ({ d })), t).map((b) => b.d)];
+    const newest = known.reduce<string>((m, d) => (d && d > m ? d : m), '');
+    if (newest <= have) { this.behind.delete(sym); return null; }
+    if (this.behind.get(sym) !== newest) log('warn', 'equity-trend', `${sym}: the daily prices are missing the ${newest} close (newest is ${have}); keeping what is held until it is back`);
+    this.behind.set(sym, newest);
+    return newest;
   }
 
   /** The split-adjusted close on one date, from the cached bars, if they still cover it. */
@@ -450,12 +474,15 @@ export class EquityTrend {
     const rows = this.sleeves.map(({ symbol: sym, usd }) => {
       const sig = this.signals[sym] ?? null, h = s.held[sym] ?? null, b = s.base[sym] ?? null;
       const from = b && sig ? this.holdFrom(sym, b, sig.date) : null;
+      // Shares are valued at the newest close in the bars: they are already restated for a split, and they are there even
+      // while the rule waits for a missing day and has no signal.
+      const px = closedBars(this.daily.get(sym)?.bars ?? [], this.clock()).at(-1)?.raw ?? sig?.raw ?? null;
       return {
         symbol: sym, kind: INDEX_ETFS.includes(sym) ? 'etf' : 'stock', usd, signal: sig,
         want: sig?.above === true ? 'hold' : sig?.above === false ? 'out' : null,
         /** the rule says hold but one share costs more than the slot */
         tooPricey: !!sig && sig.raw > usd,
-        held: h, value: h && sig ? h.qty * sig.raw : null, unrealized: h && sig ? (sig.raw - h.avg) * h.qty : null,
+        held: h, value: h && px !== null ? h.qty * px : null, unrealized: h && px !== null ? (px - h.avg) * h.qty : null,
         pending: s.open[sym] ? { side: s.open[sym].side, qty: s.open[sym].qty, since: s.open[sym].ts } : null,
         realized: s.realizedBy[sym] ?? 0,
         holdOnly: sig && from ? { since: from.date, ret: sig.raw / from.price - 1 } : null,
