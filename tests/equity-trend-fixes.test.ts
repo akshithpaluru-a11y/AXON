@@ -460,6 +460,28 @@ describe('a feed that loses the newest close', () => {
     }
   });
 
+  test('a restart while the feed is down still cancels or books a queued buy', async () => {
+    for (const killed of [true, false]) {
+      openDb(':memory:');
+      const { w, fetcher, fillAll } = fakeWorld();
+      w.end = '2026-12-22'; w.closes.XOM = xom();
+      const a = make(fetcher, () => at1630('2026-12-22'), SLOT);
+      await a.start({ autoPoll: false });
+      await a.check();
+      expect(saved().open.XOM).toMatchObject({ side: 'buy', qty: 12 });
+      w.yahooDown = true;
+      if (killed) setSetting('kill_switch', true); else fillAll(158.18, '2026-12-23T14:30:01Z');
+      const b = make(fetcher, () => Date.parse('2026-12-23T14:33:00Z'), SLOT); // a new process: no bars cached
+      await b.start({ autoPoll: false });
+      await b.check();
+      expect(b.lastError?.msg).toContain('HTTP 429');
+      expect(w.cancels).toEqual(killed ? ['o1'] : []);
+      expect(saved().held.XOM?.qty).toBe(killed ? undefined : 12);
+      expect(saved().open).toEqual({});
+      expect(w.sent).toHaveLength(1);
+    }
+  });
+
   test('a split that lands while the newest close is missing does not inflate the value shown', async () => {
     const { w, fetcher, fillAll } = fakeWorld();
     w.end = '2026-12-22'; w.closes.XOM = xom();

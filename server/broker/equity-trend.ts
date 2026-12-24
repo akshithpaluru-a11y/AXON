@@ -271,7 +271,14 @@ export class EquityTrend {
       try {
         let failed = false;
         try { await this.bars(sym, t); }
-        catch (e) { if (!this.daily.has(sym)) throw e; this.note(e, sym); failed = true; } // no new order, but one in flight is still settled or cancelled below
+        catch (e) { // no new order, but one in flight is still settled or cancelled
+          if (!this.daily.has(sym)) { // nothing cached (just restarted). A queued buy means nothing is held yet, so no split can matter
+            if (!watching && s.open[sym]?.side === 'buy') await this.settle(s, sym);
+            if (!watching && killed && s.open[sym]?.side === 'buy') await this.cancelQueuedBuy(s, sym);
+            throw e;
+          }
+          this.note(e, sym); failed = true;
+        }
         const hit = this.daily.get(sym)!, read = failed ? null : trendSignal(closedBars(hit.bars, t));
         // Yahoo can drop the newest close for a while (it did for XOM by the open on 2026-12-23, and the day before it
         // said "sell"). An older day is never acted on: whatever is held stays, and the bars are fetched again next check.
