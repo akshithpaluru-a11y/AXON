@@ -19,7 +19,7 @@ import { startBinanceUS } from './adapters/binanceus';
 import { startKrakenFutures, perps } from './adapters/krakenfut';
 import { startMacro, macro } from './adapters/macro';
 import { seedBars, startBarLoop, deepenHourly, bars, BAR_TFS } from './analytics/bars';
-import { forgetBreadth } from './trading/market-gate';
+import { forgetBreadth, marketBreadth } from './trading/market-gate';
 import { forgetPlaces } from './trading/volume-tilt';
 import { seedMinuteStores, reconcileMinutes } from './market/candles';
 import { startHeatmapRecorder } from './market/flow';
@@ -156,6 +156,9 @@ async function main() {
       const n = await seedBars();
       startBarLoop();
       void deepenHourly().then(() => { forgetBreadth(); forgetPlaces(); }); // the market filter's 50-day average and the most traded coins, from memory (bars.ts)
+      // Take the market reading every hour even when nothing asks for it: it is what stands in after an outage, and signals
+      // alone can be a day apart. Cached for the hour, so most of these calls do nothing.
+      setInterval(() => { try { marketBreadth(now(), ASSET_IDS, bars); } catch (e) { log('warn', 'market-gate', `hourly reading failed: ${(e as Error).message}`); } }, 5 * 60_000);
       // every coin x timeframe must load; the old "n >= 60 of 64" dated from 16 coins and passed with 100 of 160 missing
       const want = ASSET_IDS.length * BAR_TFS.length;
       const hourly = ASSET_IDS.filter((a) => bars(a, '1h').length > 0).length;

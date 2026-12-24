@@ -118,6 +118,31 @@ describe('paper trade lifecycle', () => {
     expect(p.realized_pnl).toBeGreaterThan(0);
   });
 
+  test('a book from before the Mac slept neither locks in its old gain nor touches the trade at its timer', async () => {
+    const id = 'coinbase:LIFESLEEP-USD';
+    setBook(id, 99.99, 100.01);
+    const { orderId } = await paper.submitEntry(req(id, { timeStopAt: Date.now() + 2000 }));
+    const entry = (paper.order(orderId) as any).avg_price as number, pos = posOf(orderId).id;
+    const orders = () => (getDb().query("SELECT COUNT(*) AS n FROM orders WHERE position_id=? AND intent='exit'").get(pos) as any).n;
+    const before = orders();
+    await Bun.sleep(1850); // the hold is ~1.75 s, so its 3x cap is well past the end of this test
+    for (const [bid, ask] of [[104, 104.02], [99, 99.02], [97, 97.02], [107, 107.02]]) { // up, down, through the stop, past the target
+      setBook(id, bid, ask, 100, 20, Date.now() - 4 * 3600_000);
+      paper.monitor();
+      await Bun.sleep(PAPER_CONFIG.latencyMs + 80);
+      expect(posOf(orderId).status).toBe('open');
+      expect(JSON.parse(posOf(orderId).meta ?? '{}').lockStop ?? null).toBeNull();
+      expect(orders()).toBe(before); // no exit tried and rejected, so a resting take-profit is never cancelled for it
+    }
+    setBook(id, 101.5, 101.52); // the real price once the feed is back: still a winner, so half of this gain is locked
+    paper.monitor();
+    await Bun.sleep(PAPER_CONFIG.latencyMs + 80);
+    expect(posOf(orderId).status).toBe('open');
+    expect(JSON.parse(posOf(orderId).meta).lockStop).toBeCloseTo(entry + 0.5 * (101.5 - entry), 9);
+    setBook(id, 97, 97.02);
+    expect((await untilClosed(orderId)).status).toBe('closed');
+  });
+
   test('an exit blocked by a stale book is retried and completes once the book is fresh', async () => {
     const id = 'coinbase:LIFED-USD';
     setBook(id, 99.99, 100.01);
@@ -192,7 +217,7 @@ describe('paper trade lifecycle', () => {
   test('ledger reconciles: cash = start + realized P&L, and realized = sum of closed positions', () => {
     expect(paper.positions.size).toBe(0);
     const closed = getDb().query("SELECT SUM(realized_pnl) AS s, COUNT(*) AS n FROM positions WHERE status='closed'").get() as any;
-    expect(closed.n).toBe(8);
+    expect(closed.n).toBe(9);
     expect(paper.realized).toBeCloseTo(closed.s, 6);
     expect(paper.cash).toBeCloseTo(START + closed.s, 6);
   });

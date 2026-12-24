@@ -34,6 +34,23 @@ export interface Features {
 const last = (a: number[]) => (a.length ? a[a.length - 1] : NaN);
 const ret = (c: number[], n: number) => (c.length > n && c[c.length - 1 - n] > 0 ? c[c.length - 1] / c[c.length - 1 - n] - 1 : NaN);
 
+const MAX_QUOTE_BPS = 50;
+/**
+ * A venue's current price for comparing venues, or null when it has no fresh one. Without a live book it is the middle
+ * of the ticker's bid and ask, never the last trade: Binance.US stamps its ticker with the time it was sent, and on a
+ * quiet coin the last trade in it can be hours old. Until Dec 24 2026 that looked like the venues disagreeing and cost
+ * signals 10 points (two shorts were skipped for it on Dec 22: UNI and AAVE, 55 against a threshold of 60). A ticker
+ * quote wider than MAX_QUOTE_BPS says too little: its middle can be 25 bps (the penalty line) from a price inside it.
+ */
+export function venuePrice(id: string): number | null {
+  const r = hub.ref(id);
+  if (!r.ts || now() - r.ts >= 30_000) return null;
+  if (r.source === 'book') return r.price;
+  if (!r.bid || !r.ask || r.ask < r.bid) return null;
+  const mid = (r.bid + r.ask) / 2;
+  return ((r.ask - r.bid) / mid) * 1e4 <= MAX_QUOTE_BPS ? mid : null;
+}
+
 export function computeFeatures(asset: string): Features {
   const issues: string[] = [];
   const b5 = bars(asset, '5m'), b1h = bars(asset, '1h');
@@ -56,13 +73,13 @@ export function computeFeatures(asset: string): Features {
   // trade rate on primary venue
   const tape = hub.tape(primaryId(asset)).since(now() - 60_000);
 
-  // cross-venue deviation (USD spot only; stale venues excluded)
+  // cross-venue deviation (USD spot only; stale venues excluded, see venuePrice)
   const prices: Record<string, number> = {};
   for (const v of ['coinbase', 'kraken', 'binanceus'] as const) {
     const inst = spotFor(asset, v);
     if (!inst) continue;
-    const r = hub.ref(inst.id);
-    if (r.price && r.ts && now() - r.ts < 30_000) prices[v] = r.price;
+    const p = venuePrice(inst.id);
+    if (p) prices[v] = p;
   }
   const vals = Object.values(prices).sort((a, b) => a - b);
   const med = vals.length ? vals[Math.floor((vals.length - 1) / 2)] : NaN;

@@ -23,7 +23,8 @@ import { tfMs } from '../../shared/timeframes';
 import { signalTiming, lateGraceMs } from '../trading/late-signal';
 import { marketBreadth, gateEntry, MARKET_GATE } from '../trading/market-gate';
 
-export const SCORING_VERSION = 'orch-v4';
+/** v5 (Dec 24 2026): venues are compared by current quotes, not by a last trade that can be hours old */
+export const SCORING_VERSION = 'orch-v5';
 export const SCORE_THRESHOLD = 60;
 export const SCORING_RULES = [
   `market breadth: HOLD BACK longs unless ${MARKET_GATE.minAbove50 * 100}% of coins close above their 50-day average, and shorts unless fewer do (market_breadth)`,

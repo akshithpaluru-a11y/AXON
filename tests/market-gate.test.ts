@@ -1,6 +1,6 @@
 // The market breadth gate (market-gate.ts): strategies open new longs only while at least 30% of the coins close above
 // their 50-day average, and new shorts only while fewer do. Breadth is measured on the long history topped up with the bars in memory. When breadth can't be measured
-// the last full reading stands in for up to 6 hours, then the gate opens. Signals it holds back are tagged, and they
+// the last full reading stands in for up to a day, then the gate opens. Signals it holds back are tagged, and they
 // don't count toward retiring a strategy.
 import { beforeAll, describe, expect, test } from 'bun:test';
 import type { Candle } from '../shared/types';
@@ -225,6 +225,71 @@ describe('after a restart, the last full reading stands in (Dec 21)', () => {
     forgetBreadth();
     expect(marketBreadth(END + 2 * H + 5_000, falling.coins, none, none).open).toBe(false);
     resetBreadthMemory();
+    forgetBreadth();
+  });
+});
+
+// After an outage the coins come back one by one, so the first signals saw a market of 10 or 20 coins (Dec 24).
+describe('a partial reading does not speak for the whole market', () => {
+  const memory = (v: Breadth | null = null): BreadthMemory & { v: Breadth | null } => { const o = { v, get: () => o.v, set: (b: Breadth) => { o.v = b; } }; return o; };
+  const none = () => [] as Candle[];
+  const weak = market(40, 4); // the four above their average are the first four fetched
+  const only = (k: number) => (a: string, tf: string, from: number) => (Number(a.slice(1)) < k ? weak.load(a, tf, from) : []);
+  const full: Breadth = { barT: END - 5 * H, above50: 0.075, n: 40, up: ['C0', 'C1', 'C39'], open: false, reason: '' };
+
+  test('coins not in yet count as at the last full reading, until 90% of them are in', () => {
+    expect(measureBreadth(END, weak.coins, none, only(10)).open).toBe(true); // 4 of the first 10: would have let buys through
+    for (const k of [0, 9, 10, 13, 35]) {
+      const mem = memory(full);
+      forgetBreadth();
+      const b = marketBreadth(END + H + 5_000, weak.coins, none, only(k), mem);
+      // C0 to C3 are above now; C39 was at the last reading and isn't in yet
+      expect(b.up.sort()).toEqual(k ? ['C0', 'C1', 'C2', 'C3', 'C39'] : ['C0', 'C1', 'C39']);
+      expect(b).toMatchObject({ above50: (k ? 5 : 3) / 40, n: 40, open: false, asOf: END - 5 * H });
+      expect(b.reason).toContain(`only ${k} of 40 coins`);
+      expect(gateEntry('long', b).ok).toBe(false);
+      expect(gateEntry('short', b).ok).toBe(true);
+      expect(mem.v).toBe(full);
+    }
+    const mem = memory(full);
+    forgetBreadth();
+    const b = marketBreadth(END + H + 5_000, weak.coins, none, only(36), mem);
+    expect(b.asOf).toBeUndefined();
+    expect(b).toMatchObject({ n: 36, open: false });
+    expect(mem.v?.barT).toBe(END);
+  });
+  test('a market that has turned since is seen as the coins come in', () => {
+    const healthy = market(40, 40), load = (k: number) => (a: string, tf: string, from: number) => (Number(a.slice(1)) < k ? healthy.load(a, tf, from) : []);
+    const read = (k: number) => { forgetBreadth(); return marketBreadth(END + H + 5_000, healthy.coins, none, load(k), memory(full)); };
+    expect(read(5)).toMatchObject({ above50: 6 / 40, open: false }); // C0 to C4 now, C39 from before
+    expect(read(11)).toMatchObject({ above50: 12 / 40, open: true });
+  });
+  test('a coin dropped from the list, or never measured, is left out of the share', () => {
+    const last: Breadth = { ...full, up: ['C0', 'GONE'], all: [...coins(38), 'GONE'], n: 39 };
+    forgetBreadth();
+    const b = marketBreadth(END + H + 5_000, weak.coins, none, () => [], memory(last));
+    expect(b).toMatchObject({ n: 38, up: ['C0'], above50: 1 / 38 }); // C38 and C39 are new and unknown
+  });
+  test('it is measured again after 5 minutes', () => {
+    const mem = memory(full);
+    let k = 12;
+    const load = (a: string, tf: string, from: number) => only(k)(a, tf, from);
+    forgetBreadth();
+    const t = END + H + 5_000;
+    expect(marketBreadth(t, weak.coins, none, load, mem).asOf).toBe(full.barT);
+    k = 40;
+    expect(marketBreadth(t + 60_000, weak.coins, none, load, mem).asOf).toBe(full.barT);
+    expect(marketBreadth(t + 5 * 60_000, weak.coins, none, load, mem)).toMatchObject({ n: 40, above50: 0.1 });
+  });
+  test('with no full reading in the last day, a partial one is better than none, and is not remembered', () => {
+    for (const v of [null, { ...full, barT: END - MARKET_GATE.lastKnownMs - H }]) {
+      const mem = memory(v);
+      forgetBreadth();
+      const b = marketBreadth(END + H + 5_000, weak.coins, none, only(20), mem);
+      expect(b).toMatchObject({ n: 20, above50: 0.2, open: false });
+      expect(b.asOf).toBeUndefined();
+      expect(mem.v).toBe(v);
+    }
     forgetBreadth();
   });
 });

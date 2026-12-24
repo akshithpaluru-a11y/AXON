@@ -455,7 +455,9 @@ class PaperEngine {
       const book = hub.books.get(p.instrument);
       const short = p.side === 'short';
       const top = short ? book?.asks[0] : book?.bids[0]; // the price we would close at: bid for a long, ask for a short
-      if (!book?.valid || !top) continue;
+      // An old book is skipped, as in sweepWorking() and exit(): after the Mac wakes, the last book from before it slept is
+      // still marked valid for a few seconds, and the timer rule would lock in half of a gain that may be gone.
+      if (!book?.valid || !top || now() - book.ts > this.policy.maxQuoteAgeMs) continue;
       const px = top.p;
       const move = ((short ? p.entry_price - px : px - p.entry_price) / p.entry_price);
       p.mfe = Math.max(p.mfe, move);
