@@ -19,6 +19,8 @@ export function usd(x: number | null | undefined, d = 2) {
   if (a >= 1e3) return `${s}$${(a / 1e3).toFixed(d)}K`;
   return `${s}$${a.toFixed(d)}`;
 }
+/** The stop in force on an open position: once its timer locks in profit the raised stop counts, not the one it started with. */
+export const stopNow = (p: { stop: number; meta?: any }): number => p.meta?.lockStop ?? p.stop;
 export const num = (x: number | null | undefined, d = 2) => (ok(x) ? x.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d }) : dash);
 /** Quantity: 4 significant digits below 1, always in plain decimals (never 2.000e-7). */
 export const qty = (x: number | null | undefined) => (ok(x) ? (Math.abs(x) >= 1000 ? x.toFixed(0) : Math.abs(x) >= 1 ? x.toFixed(3) : x === 0 ? '0' : x.toFixed(Math.min(12, 3 - Math.floor(Math.log10(Math.abs(x)))))) : dash);

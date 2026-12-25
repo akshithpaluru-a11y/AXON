@@ -67,7 +67,7 @@ export function CopyPage() {
         <div className="copy-next">
           <Next k="Buying at the next open" xs={buys} tag="q-buy" none="no buys" />
           <Next k="Selling at the next open" xs={sells} tag="q-sell" none="no sells" />
-          <Next k="Holding" xs={held} tag="held" none="nothing yet" />
+          <div className="copy-box"><div className="k-lbl">Holding</div><div className="copy-syms">{held.length ? `${held.length} stocks, listed below` : <span className="dim2">nothing yet</span>}</div></div>
         </div>
       </div>
 
@@ -77,11 +77,11 @@ export function CopyPage() {
         <div className="pb">
           <table className="t">
             <thead><tr>
-              <th>Stock</th><th>What the bot is doing</th>
+              <th>Stock</th><th>Doing</th>
               <th className="r" title="What the paper bot paid. You would pay today's price, not this one.">Bot got in at</th>
               <th className="r">Last close</th>
               <th title="The 200-day average in today's prices. A daily close on the other side of it flips the rule. It moves a little every day.">What would change it</th>
-              <th className="r" title={`Profit or loss on the bot's paper money in this stock. Each stock gets an equal slot of the bot's ${usd(total, 0)}.`}>Bot's paper result</th>
+              <th className="r" title={`Profit or loss on the bot's paper money in this stock. Each stock gets an equal slot of the bot's ${usd(total, 0)}.`}>Paper result</th>
             </tr></thead>
             <tbody>
               {rows.map((r) => {
@@ -96,8 +96,8 @@ export function CopyPage() {
                     <td className="r copy-res">{r.held ? <>{num(r.held.avg)}<div className="dim2">{day(r.held.since)} · {shares(r.held.qty)}</div></> : <span className="dim2">—</span>}</td>
                     <td className="r" style={{ color: '#fff' }}>{num(s?.raw)}</td>
                     <td className="copy-change">{r.flip == null ? <span className="dim2">no signal yet</span> : inNow
-                      ? <>Sells after a close below <b className="dn">{num(r.flip)}</b> <span className="dim2">({pct(away, 0)} from here){ok(weekAgo.get(r.symbol)) ? ` · was ${num(weekAgo.get(r.symbol))} a week ago` : ''}</span></>
-                      : <>Buys after a close above <b className="up">{num(r.flip)}</b> <span className="dim2">({pct(away, 0)} from here)</span></>}</td>
+                      ? <>Sells after a close below <b className="dn">{num(r.flip)}</b><div className="dim2 copy-was">{pct(away, 0)} from here{ok(weekAgo.get(r.symbol)) ? `, was ${num(weekAgo.get(r.symbol))} a week ago` : ''}</div></>
+                      : <>Buys after a close above <b className="up">{num(r.flip)}</b><div className="dim2 copy-was">{pct(away, 0)} from here</div></>}</td>
                     <td className="r copy-res">
                       {r.held || r.realized ? <b className={cls(pnl)}>{money(pnl)}</b> : <span className="dim2">—</span>}
                       <div className="dim2">{r.held ? pct(r.held.avg && ok(s?.raw) ? s.raw / r.held.avg - 1 : null) : f ? `last ${f.side} @ ${num(f.price)}` : ''}</div>
@@ -130,15 +130,15 @@ function Coins({ list }: { list: any }) {
         <table className="t">
           <thead><tr><th>Coin</th><th className="r">Bot got in at</th><th className="r">Now</th>
             <th title="It sells (or buys back a short) if the price reaches this. It only ever moves in the trade's favor.">Stop-loss</th>
-            <th title="A resting limit order that closes the trade at this price.">Take-profit</th><th className="r">Bot's paper result</th></tr></thead>
+            <th title="A resting limit order that closes the trade at this price.">Take-profit</th><th className="r">Paper result</th></tr></thead>
           <tbody>
             {open.map((c) => (
               <tr key={c.id}>
                 <td><b className="amb">{c.coin}</b> <span className="dim2">{c.side === 'short' ? 'short' : 'long'}{c.manual ? ' · placed by you' : ''}</span></td>
                 <td className="r copy-res">{px(c.entry)}<div className="dim2">{day(c.since)}</div></td>
                 <td className="r" style={{ color: '#fff' }}>{px(c.now)}</td>
-                <td className="copy-change"><b className={c.locked > 0 ? 'up' : 'dn'}>{px(c.stop)}</b> <span className="dim2">{c.stop !== c.stopStart ? `moved from ${px(c.stopStart)}` : 'where it started'}</span></td>
-                <td className="copy-change"><b className="up">{px(c.target)}</b> <span className="dim2">{c.targetResting ? 'limit order waiting' : ''}</span></td>
+                <td className="copy-change"><b className={c.locked > 0 ? 'up' : 'dn'}>{px(c.stop)}</b><div className="dim2 copy-was">{c.stop !== c.stopStart ? `moved from ${px(c.stopStart)}` : 'where it started'}</div></td>
+                <td className="copy-change"><b className="up">{px(c.target)}</b>{c.targetResting && <div className="dim2 copy-was">limit order waiting</div>}</td>
                 <td className="r copy-res"><b className={cls(c.pnl)}>{money(c.pnl)}</b><div className="dim2">{pct(c.pnlPct)}</div></td>
               </tr>
             ))}

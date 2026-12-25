@@ -674,6 +674,8 @@ table.t tr.sel td { background: rgba(58,141,255,.10) !important; box-shadow: ins
 .copy-syms { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .copy-table table.t td, .copy-coins table.t td { height: 30px; }
 .copy-coins { flex: none; }
+.copy-was { font-size: 10px; line-height: 13px; }
+@media (max-width: 1360px) { .copy-table .copy-co { display: none; } }
 .copy-note { padding: 6px 12px 8px; border-top: 1px solid var(--line); flex: none; }
 .copy-co { display: inline-block; max-width: 118px; vertical-align: bottom; }
 

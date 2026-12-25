@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { usePoll, useStore } from '../lib/store';
 import { socket } from '../lib/ws';
-import { ago, pct, usd, px } from '../lib/fmt';
+import { ago, pct, usd, px, stopNow } from '../lib/fmt';
 
 type Mood = 'up' | 'down' | 'flat' | 'hype';
 /** A real fill the desk is reacting to (from the server's position events), shown for a few seconds. */
@@ -117,7 +117,7 @@ export function TraderDesk({ spark, summary, coin }: { spark?: number[]; summary
   const rText = react ? (react.kind === 'open' ? `${react.side === 'short' ? 'SHORT' : 'LONG'} ${react.asset}` : `${react.side === 'short' ? 'COVER' : 'SELL'} ${react.asset}`) : '';
   const rSub = react ? (react.kind === 'open' ? 'NEW PAPER POSITION' : react.pnl != null ? usd(react.pnl) : 'CLOSED') : '';
   const status = open
-    ? `${open.side === 'short' ? 'Short' : 'Holding'} ${open.asset} ${pct(open.uret)} (${usd(open.upnl)}). Stop ${px(open.stop)}, target ${px(open.take_profit)}.`
+    ? `${open.side === 'short' ? 'Short' : 'Holding'} ${open.asset} ${pct(open.uret)} (${usd(open.upnl)}). Stop ${px(stopNow(open))}, target ${px(open.take_profit)}.`
     : `No position. Watching ${act?.watching ?? '…'} coins with ${act?.strategiesLive?.length ?? '…'} live strateg${act?.strategiesLive?.length === 1 ? 'y' : 'ies'}.`;
   const lines = useMemo(() => [{ ts: Date.now(), tone: open ? (upnl >= 0 ? 'up' : 'dn') : 'dim', text: status, kind: 'status' }, ...events.slice(0, 6)], [events, status, open, upnl]);
   const cur = lines[i % lines.length];
@@ -142,7 +142,7 @@ export function TraderDesk({ spark, summary, coin }: { spark?: number[]; summary
   // centre screen: the selected coin's closed bars, with the live position's levels if it holds this coin
   const sp = spark ?? [];
   const held = open && coin && open.asset === coin ? open : null;
-  const lv = held ? [held.entry_price, held.stop, held.take_profit] : [];
+  const lv = held ? [held.entry_price, stopNow(held), held.take_profit] : [];
   const pr = series(sp, 84, 13, 72, 28, lv);
   const prCol = sp.length > 1 && sp[sp.length - 1] >= sp[0] ? C.up : C.dn;
   const chg = sp.length > 1 ? sp[sp.length - 1] / sp[0] - 1 : null;
@@ -189,7 +189,7 @@ export function TraderDesk({ spark, summary, coin }: { spark?: number[]; summary
           <Monitor x={82} y={5} w={76} h={40} label={`${coin ?? ''} 5M`} right={chg == null ? '' : `${chg >= 0 ? '+' : ''}${(chg * 100).toFixed(2)}%`} glow={prCol}>
             {pr.area && <path d={pr.area} fill="url(#tdarea)" />}
             {pr.line && <path d={pr.line} fill="none" stroke={prCol} strokeWidth={1} />}
-            {held && [[held.take_profit, C.up], [held.entry_price, '#fff'], [held.stop, C.dn]].map(([v, c]) => (
+            {held && [[held.take_profit, C.up], [held.entry_price, '#fff'], [stopNow(held), C.dn]].map(([v, c]) => (
               <line key={String(c)} x1={84} x2={156} y1={pr.yOf(v as number)} y2={pr.yOf(v as number)} stroke={c as string} strokeWidth={0.5} strokeDasharray="1.6 1.2" />
             ))}
             {pr.line && <circle cx={pr.last[0]} cy={pr.last[1]} r={1.4} fill={prCol} className="td-live" />}

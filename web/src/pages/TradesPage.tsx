@@ -2,7 +2,7 @@
 // result of each round trip, the open position's levels, and Mini Claude narrating the bot's real activity.
 import { useMemo, useState } from 'react';
 import { usePoll, useStore, useDemo, select } from '../lib/store';
-import { pct, usd, px, cls, heat, dUtc, tUtc, sym, ok, legs } from '../lib/fmt';
+import { pct, usd, px, cls, heat, dUtc, tUtc, sym, ok, legs, stopNow } from '../lib/fmt';
 import { TradeChart, type TradeMark } from '../components/TradeChart';
 import { TraderDesk } from '../components/TraderDesk';
 
@@ -36,7 +36,7 @@ export function TradesPage() {
     const closed = (d?.trades ?? []).filter((t: any) => t.instrument === id)
       .map((t: any) => ({ id: t.id, side: t.side, opened: t.opened, closed: t.closed, entry: t.entry, exit: t.exit, ret: t.ret, qty: t.qty }));
     const open = (d?.open ?? []).filter((p: any) => p.instrument === id)
-      .map((p: any) => ({ id: p.id, side: p.side, opened: p.opened_at, entry: p.entry_price, open: true, stop: p.stop, target: p.take_profit, qty: p.qty, ret: p.uret }));
+      .map((p: any) => ({ id: p.id, side: p.side, opened: p.opened_at, entry: p.entry_price, open: true, stop: stopNow(p), target: p.take_profit, qty: p.qty, ret: p.uret }));
     return [...open, ...closed];
   }, [d, id]);
   const rows = useMemo(() => [...(d?.open ?? []).filter((p: any) => p.instrument === id).map((p: any) => ({ ...p, isOpen: true })), ...(d?.trades ?? []).filter((t: any) => t.instrument === id)], [d, id]);

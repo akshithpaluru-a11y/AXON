@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useStore, usePoll, select, goto } from '../lib/store';
 
 const EMPTY: any[] = [];
-import { px, pct, usd, cls, num, ok, ago } from '../lib/fmt';
+import { px, pct, usd, cls, num, ok, ago, stopNow } from '../lib/fmt';
 import { MiniFace, soundOn, chime } from './Toasts';
 import { AxonMark } from './Brand';
 
@@ -116,7 +116,7 @@ function BotPulse() {
       <span className="k">BOT</span>
       <span className={`dot ${fresh ? 'live' : 'stale'}`} />
       <span className={fresh ? 'up' : 'dim'}>{a ? (fresh ? `${live} live · ${ago(a.lastEval)}` : live ? `${live} live · waiting for a bar` : 'no live strategies') : '…'}</span>
-      {op && <span className={`bot-pos ${cls(ur)}`} title={`open ${op.side} ${op.asset}: entry ${op.entry_price}, stop ${op.stop}, target ${op.take_profit} (before fees)`}>{op.side === 'short' ? 'SHORT' : 'LONG'} {op.asset} {ur != null ? pct(ur) : ''}{(pos?.open?.length ?? 0) > 1 ? ` +${pos.open.length - 1}` : ''}</span>}
+      {op && <span className={`bot-pos ${cls(ur)}`} title={`open ${op.side} ${op.asset}: entry ${op.entry_price}, stop ${px(stopNow(op))}, target ${op.take_profit} (before fees)`}>{op.side === 'short' ? 'SHORT' : 'LONG'} {op.asset} {ur != null ? pct(ur) : ''}{(pos?.open?.length ?? 0) > 1 ? ` +${pos.open.length - 1}` : ''}</span>}
       <span className="bot-snd" onClick={toggle} title={snd ? 'trade sounds on (click to mute)' : 'trade sounds off (click to turn on)'}><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3H2.5z" fill="currentColor" fillOpacity=".25" />{snd ? <><path d="M11 5.5a3.5 3.5 0 0 1 0 5" /><path d="M12.8 3.8a6 6 0 0 1 0 8.4" /></> : <path d="M11 6l4 4M15 6l-4 4" />}</svg></span>
     </div>
   );

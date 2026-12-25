@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { usePoll, useStore, useDemo, select } from '../lib/store';
 import { post } from '../lib/api';
-import { px, qty, usd, pct, cls, tUtc, sym, bps } from '../lib/fmt';
+import { px, qty, usd, pct, cls, tUtc, sym, bps, stopNow } from '../lib/fmt';
 import { Badge, OrderBadge, OrderType } from './Layout';
 
 const TABS = ['POSITIONS', 'ORDERS', 'FILLS', 'RISK GATE', 'AGENT LOG'] as const;
@@ -51,7 +51,7 @@ function Positions({ tick }: { tick: number }) {
           return (
             <tr key={p.id}>
               <td>{tUtc(p.opened_at)}</td><td className="amb" style={{ cursor: 'pointer' }} onClick={() => select(p.instrument)}>{sym(p.instrument)}</td><td>{p.strategy}</td>
-              <td className="r">{qty(p.qty)}</td><td className="r">{px(p.entry_price)}</td><td className="r">{px(p.mark)}</td><td className="r dn">{px(p.stop)}</td><td className="r up">{px(p.take_profit)}</td>
+              <td className="r">{qty(p.qty)}</td><td className="r">{px(p.entry_price)}</td><td className="r">{px(p.mark)}</td><td className={`r ${p.meta?.lockStop != null ? 'up' : 'dn'}`} title={p.meta?.lockStop != null ? `raised to lock in profit; it started at ${px(p.stop)}` : undefined}>{px(stopNow(p))}</td><td className="r up">{px(p.take_profit)}</td>
               <td className={`r ${cls(u)}`}>{usd(u)}</td><td className="r">{pct(p.mfe)} / {pct(p.mae)}</td><td>{tUtc(p.time_stop_at)}</td><td><Badge s="live">open</Badge></td>
               <td><button onClick={() => void post(`/paper/close/${p.id}`)}>close</button></td>
             </tr>

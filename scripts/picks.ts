@@ -11,7 +11,7 @@ if (!r?.ok) { console.error(r ? `The bot answered ${r.status}.` : `The bot is no
 const d = (await r.json()) as ReturnType<typeof picksList>;
 
 const usd = (x: number | null) => (x === null ? '-' : `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: Math.abs(x) < 1 ? 6 : 2 })}`);
-const signed = (x: number | null) => (x === null ? '-' : `${x < 0 ? '-' : '+'}${usd(Math.abs(x))}`);
+const signed = (x: number | null) => (x === null ? '-' : `${x < 0 ? '-' : '+'}$${Math.abs(x).toFixed(2)}`);
 const pct = (x: number | null) => (x === null ? '-' : `${x < 0 ? '' : '+'}${(x * 100).toFixed(1)}%`);
 const day = (t: number | null) => (t === null ? '-' : new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
 const time = (t: number) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -26,6 +26,8 @@ console.log(`STOCKS: ${stocks.length < d.stocks.length ? `first ${stocks.length}
 if (stocks.length) table(['', 'Doing', 'Bot paid', 'On', 'Last close', 'Sells under', 'Week ago', 'Room', 'Result'],
   stocks.map((s) => [s.symbol, s.doing, usd(s.entry), day(s.since), usd(s.last), usd(s.line), usd(s.lineWeekAgo), pct(s.room), `${signed(s.pnl)} (${pct(s.pnlPct)})`]));
 else console.log('  none');
+const blank = d.stocks.filter((s) => s.last === null).length;
+if (blank) console.log(`  Prices for ${blank} of ${d.stocks.length} are still loading (normal for a minute after a restart), so the order is not final yet. Run it again shortly.`);
 console.log(`  "Sells under" is the 200-day average. A daily close under it sells at the next open, at whatever the price is then.
   That is the only exit: the rule has no take-profit, no fixed stop-loss and no limit orders.
   The order is by room above that line, not by what should do best: the 3 strongest did not beat 3 random ones in testing.`);
