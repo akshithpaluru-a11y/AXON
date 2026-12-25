@@ -11,10 +11,9 @@
 // stocks at the end of 2009 (10 equal slots, from 2010, a list fixed before the years it is tested on). Idle cash earns
 // the 13-week T-bill rate, about what a brokerage money-market fund pays. 5 bps slippage a side, no commission, no tax.
 //   bun scripts/stock-test.ts            (--refresh: download again even if the cache is fresh)
-import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadDaily, type Bar } from './lib/daily-stocks';
 
-const DIR = join(import.meta.dir, '..', 'data', 'stocks');
 const REFRESH = process.argv.includes('--refresh');
 const SLIP = 0.0005;
 const DAY = 86_400_000;
@@ -24,35 +23,6 @@ const ETFS = ['SPY', 'QQQ', 'DIA', 'IWM', 'XLK', 'XLF', 'XLE', 'XLV', 'XLY', 'XL
 const BIG2009 = ['XOM', 'MSFT', 'WMT', 'GOOGL', 'AAPL', 'JNJ', 'PG', 'IBM', 'JPM', 'GE', 'BRK-B', 'CVX', 'T', 'WFC', 'KO',
   'PFE', 'CSCO', 'ORCL', 'BAC', 'HPQ', 'INTC', 'PM', 'MRK', 'PEP', 'ABT', 'VZ', 'QCOM', 'SLB', 'COP', 'GS'];
 const TBILL = '^IRX';
-
-// ---- data ------------------------------------------------------------------------------------------------------------
-type Bar = { d: string; o: number; h: number; l: number; c: number; raw: number };
-async function download(sym: string): Promise<Bar[]> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=0&period2=${Math.floor(Date.now() / 1000)}&interval=1d&events=div,splits&includeAdjustedClose=true`;
-  const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!r.ok) throw new Error(`${sym}: HTTP ${r.status}`);
-  const res = ((await r.json()) as any).chart?.result?.[0];
-  if (!res?.timestamp) throw new Error(`${sym}: no data`);
-  const q = res.indicators.quote[0], adj: (number | null)[] = res.indicators.adjclose?.[0]?.adjclose ?? q.close;
-  const out: Bar[] = [];
-  for (let i = 0; i < res.timestamp.length; i++) {
-    const c = q.close[i], a = adj[i];
-    if (c == null || a == null || !(c > 0)) continue;
-    const f = a / c, o = (q.open[i] ?? c) * f, h = (q.high[i] ?? c) * f, l = (q.low[i] ?? c) * f;
-    // Yahoo stamps a day at the 9:30 New York open, which is the same date in UTC
-    out.push({ d: new Date(res.timestamp[i] * 1000).toISOString().slice(0, 10), o, h: Math.max(o, h, a), l: Math.min(o, l, a), c: a, raw: c });
-  }
-  return out;
-}
-async function load(sym: string): Promise<Bar[]> {
-  mkdirSync(DIR, { recursive: true });
-  const f = join(DIR, `${sym.replace(/[^A-Z0-9-]/gi, '_')}.json`);
-  if (!REFRESH && existsSync(f) && Date.now() - statSync(f).mtimeMs < 20 * 3_600_000) return JSON.parse(await Bun.file(f).text());
-  const b = await download(sym);
-  await Bun.write(f, JSON.stringify(b));
-  await Bun.sleep(400);
-  return b;
-}
 
 // ---- indicators ------------------------------------------------------------------------------------------------------
 const sma = (c: number[], n: number) => { const o = new Array<number>(c.length).fill(NaN); let s = 0; for (let i = 0; i < c.length; i++) { s += c[i]; if (i >= n) s -= c[i - n]; if (i >= n - 1) o[i] = s / n; } return o; };
@@ -187,8 +157,8 @@ function score(c: Curve, trades: Trade[] | null) {
 
 // ---- run -------------------------------------------------------------------------------------------------------------
 const all = new Map<string, Series>();
-for (const s of [...ETFS, ...BIG2009]) all.set(s, series(s, await load(s)));
-const irx = await load(TBILL);
+for (const s of [...ETFS, ...BIG2009]) all.set(s, series(s, await loadDaily(s, REFRESH)));
+const irx = await loadDaily(TBILL, REFRESH);
 const rates = new Map(irx.map((b) => [b.d, b.raw]));
 let lastRate = 0;
 const rate = (d: string) => { const r = rates.get(d); if (r !== undefined && r >= 0 && r < 25) lastRate = r; return lastRate; };
