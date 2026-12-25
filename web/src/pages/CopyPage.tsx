@@ -1,17 +1,11 @@
 // COPY: the stock runner in one plain table (server/broker/equity-trend.ts, same data as STOCKS). For each name: what
 // the paper bot is doing, the close that would flip the rule (its 200-day line in today's prices) and how far away
-// that is, and the bot's paper result. It describes what a simple rule is doing on paper; it is not advice.
+// that is, and the bot's paper result. Open coin trades sit above it with their entry, stop and target (/bot/picks, the
+// same list as scripts/picks.ts). It describes what simple rules are doing on paper; it is not advice.
 import { useMemo } from 'react';
 import { usePoll } from '../lib/store';
-import { usd, pct, cls, ago, num, ok } from '../lib/fmt';
-
-const NAMES: Record<string, string> = {
-  SPY: 'S&P 500 ETF', QQQ: 'Nasdaq-100 ETF', NVDA: 'Nvidia', MSFT: 'Microsoft', AAPL: 'Apple', GOOGL: 'Alphabet', AMZN: 'Amazon',
-  META: 'Meta', AVGO: 'Broadcom', TSLA: 'Tesla', 'BRK-B': 'Berkshire Hathaway', JPM: 'JPMorgan Chase', WMT: 'Walmart', LLY: 'Eli Lilly',
-  ORCL: 'Oracle', V: 'Visa', MA: 'Mastercard', NFLX: 'Netflix', XOM: 'Exxon Mobil', COST: 'Costco', JNJ: 'Johnson & Johnson',
-  PLTR: 'Palantir', HD: 'Home Depot', ABBV: 'AbbVie', BAC: 'Bank of America', PG: 'Procter & Gamble', AMD: 'AMD', UNH: 'UnitedHealth',
-  KO: 'Coca-Cola', GE: 'GE Aerospace', CVX: 'Chevron', CSCO: 'Cisco',
-};
+import { usd, pct, cls, ago, num, px, ok } from '../lib/fmt';
+import { STOCK_NAMES } from '../../../shared/stock-names';
 
 /** What the bot is doing on one name, in a word, plus the sort order (changes first, then held, then out). */
 function doing(r: any): { tag: string; label: string; order: number } {
@@ -29,6 +23,8 @@ const line = (s: any) => (s && ok(s.sma) && ok(s.raw) && ok(s.close) && s.close 
 
 export function CopyPage() {
   const { data: t, err } = usePoll<any>('/broker/trend', 30_000);
+  const { data: list } = usePoll<any>('/bot/picks', 15_000);
+  const weekAgo = useMemo(() => new Map<string, number | null>((list?.stocks ?? []).map((x: any) => [x.symbol, x.lineWeekAgo])), [list]);
 
   const rows: any[] = useMemo(() => {
     const xs = (t?.symbols ?? []).map((r: any) => ({ ...r, d: doing(r), flip: line(r.signal) }));
@@ -75,11 +71,14 @@ export function CopyPage() {
         </div>
       </div>
 
+      <Coins list={list} />
+
       <div className="panel copy-table">
         <div className="pb">
           <table className="t">
             <thead><tr>
               <th>Stock</th><th>What the bot is doing</th>
+              <th className="r" title="What the paper bot paid. You would pay today's price, not this one.">Bot got in at</th>
               <th className="r">Last close</th>
               <th title="The 200-day average in today's prices. A daily close on the other side of it flips the rule. It moves a little every day.">What would change it</th>
               <th className="r" title={`Profit or loss on the bot's paper money in this stock. Each stock gets an equal slot of the bot's ${usd(total, 0)}.`}>Bot's paper result</th>
@@ -92,15 +91,16 @@ export function CopyPage() {
                 const pnl = (r.realized ?? 0) + (r.unrealized ?? 0);
                 return (
                   <tr key={r.symbol}>
-                    <td><b className="amb">{r.symbol}</b> <span className="dim2 ell copy-co">{NAMES[r.symbol] ?? ''}</span></td>
+                    <td><b className="amb">{r.symbol}</b> <span className="dim2 ell copy-co">{STOCK_NAMES[r.symbol] ?? ''}</span></td>
                     <td><span className={`stk-tag ${r.d.tag}`}>{r.d.label}</span>{r.pending ? <span className="dim2"> {shares(r.pending.qty)}</span> : null}</td>
+                    <td className="r copy-res">{r.held ? <>{num(r.held.avg)}<div className="dim2">{day(r.held.since)} · {shares(r.held.qty)}</div></> : <span className="dim2">—</span>}</td>
                     <td className="r" style={{ color: '#fff' }}>{num(s?.raw)}</td>
                     <td className="copy-change">{r.flip == null ? <span className="dim2">no signal yet</span> : inNow
-                      ? <>Sells after a close below <b className="dn">{num(r.flip)}</b> <span className="dim2">({pct(away, 0)} from here)</span></>
+                      ? <>Sells after a close below <b className="dn">{num(r.flip)}</b> <span className="dim2">({pct(away, 0)} from here){ok(weekAgo.get(r.symbol)) ? ` · was ${num(weekAgo.get(r.symbol))} a week ago` : ''}</span></>
                       : <>Buys after a close above <b className="up">{num(r.flip)}</b> <span className="dim2">({pct(away, 0)} from here)</span></>}</td>
                     <td className="r copy-res">
                       {r.held || r.realized ? <b className={cls(pnl)}>{money(pnl)}</b> : <span className="dim2">—</span>}
-                      <div className="dim2">{r.held ? `${shares(r.held.qty)} @ ${num(r.held.avg)}` : f ? `last ${f.side} @ ${num(f.price)}` : ''}</div>
+                      <div className="dim2">{r.held ? pct(r.held.avg && ok(s?.raw) ? s.raw / r.held.avg - 1 : null) : f ? `last ${f.side} @ ${num(f.price)}` : ''}</div>
                     </td>
                   </tr>
                 );
@@ -114,6 +114,45 @@ export function CopyPage() {
           rule never beat just holding SPY: 6.2% a year against 8.0%. What it did do is shrink the worst drop from −55% to −24%.
         </div>
       </div>
+    </div>
+  );
+}
+
+const day = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+/** Open coin trades with the prices they started at and the ones in force now, and limit buys still waiting to fill. */
+function Coins({ list }: { list: any }) {
+  const open: any[] = list?.coins ?? [], waiting: any[] = list?.waiting ?? [];
+  return (
+    <div className="panel copy-coins">
+      <div className="ph"><span className="ttl nowrap">Coin trades open now</span></div>
+      {!open.length && !waiting.length ? <div className="copy-asof" style={{ paddingBottom: 8 }}>{list ? 'None open and no orders waiting.' : 'loading…'}</div> : (
+        <table className="t">
+          <thead><tr><th>Coin</th><th className="r">Bot got in at</th><th className="r">Now</th>
+            <th title="It sells (or buys back a short) if the price reaches this. It only ever moves in the trade's favor.">Stop-loss</th>
+            <th title="A resting limit order that closes the trade at this price.">Take-profit</th><th className="r">Bot's paper result</th></tr></thead>
+          <tbody>
+            {open.map((c) => (
+              <tr key={c.id}>
+                <td><b className="amb">{c.coin}</b> <span className="dim2">{c.side === 'short' ? 'short' : 'long'}{c.manual ? ' · placed by you' : ''}</span></td>
+                <td className="r copy-res">{px(c.entry)}<div className="dim2">{day(c.since)}</div></td>
+                <td className="r" style={{ color: '#fff' }}>{px(c.now)}</td>
+                <td className="copy-change"><b className={c.locked > 0 ? 'up' : 'dn'}>{px(c.stop)}</b> <span className="dim2">{c.stop !== c.stopStart ? `moved from ${px(c.stopStart)}` : 'where it started'}</span></td>
+                <td className="copy-change"><b className="up">{px(c.target)}</b> <span className="dim2">{c.targetResting ? 'limit order waiting' : ''}</span></td>
+                <td className="r copy-res"><b className={cls(c.pnl)}>{money(c.pnl)}</b><div className="dim2">{pct(c.pnlPct)}</div></td>
+              </tr>
+            ))}
+            {waiting.map((w) => (
+              <tr key={w.id}>
+                <td><b className="amb">{w.coin}</b> <span className="dim2">{w.side === 'short' ? 'short' : 'long'}</span></td>
+                <td className="r copy-res">{px(w.limit)}<div className="dim2">limit order waiting</div></td>
+                <td className="r">{px(w.now)}</td>
+                <td className="copy-change"><b className="dn">{px(w.stop)}</b></td><td className="copy-change"><b className="up">{px(w.target)}</b></td><td className="r dim2">—</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

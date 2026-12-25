@@ -20,6 +20,7 @@ import { barStats } from '../analytics/bars';
 import { boot } from '../boot';
 import { alpacaMirror, mirrorComparison, recentBrokerOrders } from '../broker/mirror';
 import { equityTrend } from '../broker/equity-trend';
+import { picksList } from '../trading/picks';
 import { power, POWER_WARN } from '../core/power';
 import { disk, DISK_WARN } from '../core/disk';
 
@@ -98,6 +99,9 @@ get('/broker/alpaca', (_r, _p, url) => ({ asOf: now(), ...alpacaMirror.status(),
   orders: mirrorOn() ? recentBrokerOrders(50) : [], trend: equityTrend.status() }));
 // the 200-day trend rule on SPY, QQQ and the biggest US stocks (broker/equity-trend.ts), paper only
 get('/broker/trend', () => ({ asOf: now(), ...equityTrend.status() }));
+// every stock and coin the bot is in, with entries, exit lines, stops, targets and waiting orders (COPY, scripts/picks.ts)
+get('/bot/picks', () => picksList({ now: now(), trend: equityTrend.status(), chart: (s) => equityTrend.chart(s, 6),
+  positions: [...paper.positions.values()], working: [...paper.working.values()], price: (id, side) => paper.markPrice(id, side) }));
 // daily closes and the 200-day average for the STOCKS page, from the runner's own cache (no extra fetches)
 get('/broker/trend/sparks', (_r, _p, url) => {
   const n = qn(url, 'n', 130, 10, 520);
