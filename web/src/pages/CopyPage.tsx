@@ -63,6 +63,10 @@ export function CopyPage() {
           <li><b>Closed above the average:</b> it buys at the next open. <b>Closed below:</b> it sells at the next open.</li>
           <li><b>Nothing else:</b> no price targets, no stop-losses. It holds for as long as the closes stay above the line.</li>
         </ol>
+        {t.park && (t.park.value || t.park.pending) && <div className="copy-asof">
+          Money not in stocks: {t.park.value ? <><b>{usd(t.park.value, 0)}</b> is in {t.park.symbol}</> : <>{t.park.symbol} is being bought at the next open</>}, a fund that
+          follows T-bills{ok(t.park.rate) ? <> ({t.park.rate.toFixed(1)}% a year now)</> : null}, so it earns something while it waits.
+        </div>}
         <div className="copy-asof">Last close it used: <b>{lastDate ?? '—'}</b> · checked {ago(t.lastCheck)} ago</div>
         <div className="copy-next">
           <Next k="Buying at the next open" xs={buys} tag="q-buy" none="no buys" />

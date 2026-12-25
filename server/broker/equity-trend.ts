@@ -11,6 +11,10 @@
 //  - Orders are whole-share market orders (time in force "day"). Sent after the close, Alpaca queues them for the next
 //    open, which is the fill the test assumed. A stock priced above its slot is skipped.
 //  - Daily bars are fetched again every TREND.refetchMs and once after each close, not on every check.
+//  - Money the slots are not using sits in one holding of a T-bill fund (TREND.park) while T-bills pay over 1% a year. The
+//    replays always let idle money earn that; Alpaca's paper account pays nothing on cash, so the bot fell short of its own
+//    tests (scripts/stock-upgrade-test.ts, item 4: +0.1 to +0.3 points a year since 2007, more while rates are high). Paper
+//    accounts pay no dividends either, hence BOXX, which grows in price instead.
 // Safety, same as the crypto mirror (alpaca.ts):
 //  - paper endpoint only, paper accounts only, keys only from .env; no orders with AXON_ALPACA=off (and so in the demo)
 // Without keys (AXON_ALPACA=off or none in .env) it still fetches the daily closes and works out the rule, but sends
@@ -26,6 +30,9 @@ import { log, now } from '../core/util';
 import { AlpacaClient, AlpacaError, alpacaConfigFromEnv, type AlpacaOrder, type FetchLike } from './alpaca';
 
 export type Sleeve = { symbol: string; usd: number };
+/** Where idle slot money waits. minRate: T-bill yield in % a year under which it stays in cash; minMoveUsd: smaller gaps are left
+ *  alone; reserveUsd: account cash that is never put in, so the crypto mirror is not left borrowing. */
+export type Park = { symbol: string; rateSymbol: string; minRate: number; minMoveUsd: number; reserveUsd: number };
 export const INDEX_ETFS = ['SPY', 'QQQ'];
 /** Roughly the 30 largest US companies by market value in mid-2026 (from memory; Alphabet as its class A shares). The
  *  backtest used the same idea in 2009: the biggest companies at the start, kept fixed. */
@@ -33,6 +40,7 @@ export const BIG_STOCKS = ['NVDA', 'MSFT', 'AAPL', 'GOOGL', 'AMZN', 'META', 'AVG
   'NFLX', 'XOM', 'COST', 'JNJ', 'PLTR', 'HD', 'ABBV', 'BAC', 'PG', 'AMD', 'UNH', 'KO', 'GE', 'CVX', 'CSCO'];
 export const TREND = {
   sleeves: [...INDEX_ETFS.map((symbol) => ({ symbol, usd: 10_000 })), ...BIG_STOCKS.map((symbol) => ({ symbol, usd: 2_000 }))] as Sleeve[],
+  park: { symbol: 'BOXX', rateSymbol: '^IRX', minRate: 1, minMoveUsd: 2_667, reserveUsd: 1_000 } as Park, // a thirtieth of the slots' $80k, as tested
   days: 200,
   checkMs: 10 * 60_000,
   afterCloseMin: 20,
@@ -147,7 +155,7 @@ export async function yahooDaily(symbol: string, fetcher: FetchLike = fetch): Pr
 }
 
 export type TrendState = 'off' | 'no_keys' | 'refused' | 'connecting' | 'ready' | 'watching' | 'error';
-type Opts = { sleeves?: Sleeve[]; gapMs?: number; refetchMs?: number; watch?: boolean; retryMs?: number; retryMaxMs?: number };
+type Opts = { sleeves?: Sleeve[]; /** null: idle money stays in cash (also the default when slots are given) */ park?: Park | null; gapMs?: number; refetchMs?: number; watch?: boolean; retryMs?: number; retryMaxMs?: number };
 
 export class EquityTrend {
   state: TrendState = 'off';
@@ -161,6 +169,9 @@ export class EquityTrend {
   /** names whose newest close is missing from the feed, and the day that is missing (logged once each) */
   private behind = new Map<string, string>();
   private sleeves: Sleeve[];
+  private park: Park | null;
+  /** the T-bill yield last read, % a year */
+  private billRate: number | null = null;
   private gapMs: number;
   private refetchMs: number;
   /** with no broker client: work out the rule anyway and show it, sending nothing */
@@ -179,6 +190,7 @@ export class EquityTrend {
 
   constructor(private client: AlpacaClient | null, private fetcher: FetchLike = fetch, private clock: () => number = now, opts: Opts = {}) {
     this.sleeves = opts.sleeves ?? TREND.sleeves;
+    this.park = opts.park !== undefined ? opts.park : opts.sleeves ? null : TREND.park;
     this.gapMs = opts.gapMs ?? TREND.gapMs;
     this.refetchMs = opts.refetchMs ?? TREND.refetchMs;
     this.watch = !client && !!opts.watch;
@@ -267,6 +279,14 @@ export class EquityTrend {
       positions ??= new Map((await this.client!.positions()).map((p) => [p.symbol, Number(p.qty)]));
       return positions.get(brokerSymbol(sym)) ?? 0;
     };
+    /** Shares AXON may sell: what it bought, less any sold outside AXON (forgotten here too). */
+    const stillOurs = async (sym: string, held: number) => {
+      const qty = Math.min(held, await heldAtBroker(sym));
+      if (qty >= held) return held;
+      log('warn', 'equity-trend', `${sym}: AXON bought ${held} shares but the account holds ${qty}`);
+      if (qty > 0) s.held[sym].qty = qty; else delete s.held[sym];
+      return Math.max(0, qty);
+    };
     for (const { symbol: sym, usd } of this.sleeves) {
       try {
         let failed = false;
@@ -303,16 +323,12 @@ export class EquityTrend {
           const qty = Math.floor(usd / sig.raw);
           if (qty >= 1 && !killed) await this.send(s, sym, 'buy', qty, sig); // the kill switch blocks new buys only
         } else if (!sig.above && held > 0) {
-          const qty = Math.min(held, await heldAtBroker(sym));
-          if (qty < held) { // shares sold outside AXON: only what is left is ours to sell
-            log('warn', 'equity-trend', `${sym}: AXON bought ${held} shares but the account holds ${qty}`);
-            if (qty <= 0) { delete s.held[sym]; continue; }
-            s.held[sym].qty = qty;
-          }
-          await this.send(s, sym, 'sell', qty, sig);
+          const qty = await stillOurs(sym, held);
+          if (qty > 0) await this.send(s, sym, 'sell', qty, sig);
         }
       } catch (e) { this.note(e, sym); }
     }
+    if (!watching && this.park) try { await this.parkIdle(s, this.park, t, killed, stillOurs); } catch (e) { this.note(e, this.park.symbol); }
     this.lastCheck = t;
     if (!watching) setSetting(KEY, s); // signals only: nothing was held or sent, so nothing to remember
   }
@@ -410,7 +426,56 @@ export class EquityTrend {
     await this.settle(s, sym); // picks up the cancel now if Alpaca has already done it
   }
 
-  private async send(s: Saved, sym: string, side: 'buy' | 'sell', qty: number, sig: Signal) {
+  /** The slots' money that is in no stock and not promised to one: what they started with, plus booked results, less what the shares cost. */
+  private idle(s: Saved) {
+    let x = this.sleeves.reduce((a, v) => a + v.usd, 0) + s.realizedTotal;
+    for (const { symbol: sym } of this.sleeves) {
+      const h = s.held[sym], o = s.open[sym];
+      if (h) x -= h.qty * h.avg;
+      if (o?.side === 'buy') x -= o.qty * (this.lastClose(sym) ?? 0);
+    }
+    return Math.max(0, x);
+  }
+  private lastClose(sym: string) { return closedBars(this.daily.get(sym)?.bars ?? [], this.clock()).at(-1)?.raw ?? null; }
+
+  /**
+   * Keep idle slot money in the T-bill fund: one order at a time, at most one a closed day, and only for a gap worth trading.
+   * It runs after the slots, so buys queued for the next open have already been taken off and the fund is sold for the same
+   * open. If the account's cash has gone below zero (the crypto mirror spent it), enough is sold at once.
+   */
+  private async parkIdle(s: Saved, P: Park, t: number, killed: boolean, stillOurs: (sym: string, held: number) => Promise<number>) {
+    const sym = P.symbol;
+    if (s.open[sym]) await this.settle(s, sym);
+    if (killed && s.open[sym]?.side === 'buy') await this.cancelQueuedBuy(s, sym);
+    await this.bars(sym, t);
+    this.applySplits(s, sym);
+    const rates = closedBars(await this.bars(P.rateSymbol, t), t), bar = closedBars(this.daily.get(sym)!.bars, t).at(-1);
+    this.billRate = rates.at(-1)?.raw ?? null;
+    if (s.open[sym] || !bar || this.billRate === null || (s.restUntil[sym] ?? 0) > t) return;
+    const cash = Number((await this.client!.account()).cash);
+    if (!Number.isFinite(cash)) return;
+    const held = s.held[sym]?.qty ?? 0, has = held * bar.raw, short = cash < 0;
+    const promised = this.sleeves.reduce((a, { symbol }) => a + (s.open[symbol]?.side === 'buy' ? s.open[symbol].qty * (this.lastClose(symbol) ?? 0) : 0), 0);
+    const want = this.billRate > P.minRate ? Math.max(0, Math.min(this.idle(s), cash - promised + has - P.reserveUsd)) : 0, gap = want - has;
+    if (!short && Object.keys(s.attempts).some((k) => k.startsWith(`${sym}|${bar.d}|`))) return; // moved on this close already
+    if (want > 0 && !short && Math.abs(gap) < P.minMoveUsd) return;
+    const why = (side: 'buy' | 'sell', n: number) => ({ date: bar.d, detail: { close: bar.raw, idle: Math.round(this.idle(s)), billRate: this.billRate },
+      say: `idle money: ${side} ${n} ${sym} at the next open, so about $${Math.round(want).toLocaleString('en-US')} earns the T-bill rate (${this.billRate!.toFixed(2)}% a year)` });
+    if (gap > 0) {
+      const qty = Math.floor(gap / bar.raw);
+      if (qty >= 1 && !killed) await this.order(s, sym, 'buy', qty, why('buy', qty));
+    } else if (gap < 0 && held > 0) {
+      const mine = await stillOurs(sym, held), qty = want > 0 ? Math.min(mine, Math.ceil(-gap / bar.raw)) : mine;
+      if (qty > 0) await this.order(s, sym, 'sell', qty, why('sell', qty));
+    }
+  }
+
+  private send(s: Saved, sym: string, side: 'buy' | 'sell', qty: number, sig: Signal) {
+    return this.order(s, sym, side, qty, { date: sig.date, detail: { close: sig.close, sma: sig.sma },
+      say: `${sym} closed ${sig.above ? 'above' : 'below'} its 200-day average on ${sig.date} (${(sig.gap * 100).toFixed(1)}%): ${side} ${qty} at the next open` });
+  }
+
+  private async order(s: Saved, sym: string, side: 'buy' | 'sell', qty: number, sig: { date: string; detail: Record<string, unknown>; say: string }) {
     const k = `${sym}|${sig.date}|${side}`, n = (s.attempts[k] ?? 0) + 1;
     for (const x of Object.keys(s.attempts)) if (x.startsWith(`${sym}|`) && x !== k) delete s.attempts[x]; // only this ETF's latest decision counts
     s.attempts[k] = n;
@@ -420,8 +485,8 @@ export class EquityTrend {
     try {
       const o = await this.client!.submitOrder({ symbol: brokerSymbol(sym), qty: String(qty), side, type: 'market', time_in_force: 'day', client_order_id: clientId });
       s.open[sym].id = o.id;
-      audit('equity-trend', 'trend_order', { symbol: sym, side, qty, clientId, close: sig.close, sma: sig.sma, signalDate: sig.date });
-      log('info', 'equity-trend', `${sym} closed ${sig.above ? 'above' : 'below'} its 200-day average on ${sig.date} (${(sig.gap * 100).toFixed(1)}%): ${side} ${qty} at the next open`);
+      audit('equity-trend', 'trend_order', { symbol: sym, side, qty, clientId, ...sig.detail, signalDate: sig.date });
+      log('info', 'equity-trend', sig.say);
     } catch (e) {
       // Refused (buying power, a bad quantity...): unless Alpaca has it under this client id after all, nothing was
       // sent; rest before trying again. Anything else (a timeout, a 5xx, 429) stays pending and is looked up next pass.
@@ -496,7 +561,14 @@ export class EquityTrend {
       };
     });
     const sum = (xs: (number | null)[]) => xs.reduce<number>((a, x) => a + (x ?? 0), 0);
-    const unrealized = sum(rows.map((r) => r.unrealized)), slots = sum(rows.map((r) => r.usd));
+    const P = this.client ? this.park : null, ph = P ? s.held[P.symbol] ?? null : null, ppx = P ? this.lastClose(P.symbol) : null;
+    const park = P && {
+      symbol: P.symbol, held: ph, last: ppx, value: ph && ppx !== null ? ph.qty * ppx : null, unrealized: ph && ppx !== null ? (ppx - ph.avg) * ph.qty : null,
+      realized: s.realizedBy[P.symbol] ?? 0, idle: this.idle(s), rate: this.billRate,
+      pending: s.open[P.symbol] ? { side: s.open[P.symbol].side, qty: s.open[P.symbol].qty, since: s.open[P.symbol].ts } : null,
+    };
+    // the fund holds the slots' own money, so what it makes belongs to the rule's result
+    const unrealized = sum([...rows.map((r) => r.unrealized), park?.unrealized ?? 0]), slots = sum(rows.map((r) => r.usd));
     const based = rows.filter((r) => r.holdOnly), basedUsd = sum(based.map((r) => r.usd));
     return {
       state: this.state, lastCheck: this.lastCheck || null, lastError: this.lastError, started: s.started, buysPaused,
@@ -509,7 +581,7 @@ export class EquityTrend {
          *  (a plain average made each $2k stock count as much as SPY's $10k) */
         holdOnly: basedUsd ? sum(based.map((r) => r.usd * r.holdOnly!.ret)) / basedUsd : null,
       },
-      symbols: rows,
+      symbols: rows, park,
       trades: s.trades.slice(-60).reverse(),
     };
   }

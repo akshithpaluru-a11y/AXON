@@ -32,6 +32,9 @@ console.log(`  "Sells under" is the 200-day average. A daily close under it sell
   That is the only exit: the rule has no take-profit, no fixed stop-loss and no limit orders.
   The order is by room above that line, not by what should do best: the 3 strongest did not beat 3 random ones in testing.`);
 
+if (d.parked) console.log(`  Money not in stocks: ${d.parked.qty ? `${usd(d.parked.value)} in ${d.parked.symbol} (${d.parked.qty} at ${usd(d.parked.entry)}, ${signed(d.parked.pnl)})` : 'none yet'}${d.parked.pending ? `, ${d.parked.pending.side}ing ${d.parked.pending.qty} ${d.parked.symbol} at the next open` : ''}.
+  ${d.parked.symbol} follows T-bills${d.parked.rate === null ? '' : ` (${d.parked.rate.toFixed(1)}% a year now)`}: it is where the cash waits, not a pick.`);
+
 console.log(`\nCOINS: ${d.coins.length} open, ${d.waiting.length} limit order${d.waiting.length === 1 ? '' : 's'} waiting to get in`);
 if (d.coins.length) table(['', 'Side', 'Got in at', 'On', 'Now', 'Stop-loss', 'Started at', 'Take-profit', 'Result', 'If stopped out'],
   d.coins.map((c) => [c.coin, `${c.side}${c.manual ? ' (yours)' : ''}`, usd(c.entry), day(c.since), usd(c.now), usd(c.stop), c.stop === c.stopStart ? 'same' : usd(c.stopStart), `${usd(c.target)}${c.targetResting ? ' limit' : ''}`, `${signed(c.pnl)} (${pct(c.pnlPct)})`, signed(c.locked)]));

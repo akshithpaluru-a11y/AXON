@@ -65,5 +65,6 @@ export function picksList(x: PicksInput) {
     const side = w.side === 'sell' ? 'short' as const : 'long' as const;
     return { id: w.orderId, coin: w.req?.intent.asset ?? w.instrument, side, limit: w.price, now: x.price(w.instrument, side), stop: w.req?.intent.stop ?? null, target: w.req?.intent.target ?? null, expiresAt: w.expiresAt };
   });
-  return { asOf: x.now, stockState: x.trend.state, buysPaused: x.trend.buysPaused, stocks, coins, waiting };
+  const p = x.trend.park, parked = p && (p.held || p.pending) ? { symbol: p.symbol, qty: p.held?.qty ?? 0, entry: p.held?.avg ?? null, value: p.value, pnl: p.unrealized, rate: p.rate, pending: p.pending } : null;
+  return { asOf: x.now, stockState: x.trend.state, buysPaused: x.trend.buysPaused, stocks, parked, coins, waiting };
 }

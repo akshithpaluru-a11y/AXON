@@ -16,6 +16,9 @@ const NAMES: Record<string, string> = {
   PLTR: 'Palantir', HD: 'Home Depot', ABBV: 'AbbVie', BAC: 'Bank of America', PG: 'Procter & Gamble', AMD: 'AMD', UNH: 'UnitedHealth',
   KO: 'Coca-Cola', GE: 'GE Aerospace', CVX: 'Chevron', CSCO: 'Cisco',
 };
+/** Where the slots' unused money is, in a few words. */
+const parkSay = (p: any) => (p.pending ? `${p.pending.side === 'buy' ? 'buying' : 'selling'} ${p.pending.qty} ${p.symbol} at the next open`
+  : p.value ? `in ${p.symbol}, which follows T-bills${ok(p.rate) ? ` (${p.rate.toFixed(1)}% a year now)` : ''}` : `${usd(p.idle, 0)} not in stocks`);
 const RANGES = [['6M', 126], ['1Y', 252], ['2Y', 9999]] as const;
 type Pt = { d: string; close: number; avg: number | null };
 type Spark = { close: number[]; avg: (number | null)[] };
@@ -93,6 +96,7 @@ export function StocksPage() {
           {watch ? <Kpi k="Orders" v="none" s="this copy has no broker keys, so it only shows the signals" /> : <>
             <Kpi k="Holding" v={T.holding ?? '—'} s={`${usd(T.invested, 0)} in shares${queued ? ` · ${queued} order${queued === 1 ? '' : 's'} queued` : ''}`} />
             <Kpi k="Paper P&L" v={<span className={cls((T.realized ?? 0) + (T.unrealized ?? 0))}>{money((T.realized ?? 0) + (T.unrealized ?? 0))}</span>} s={`${pct(T.ruleReturn)} of ${usd(T.slotUsd, 0)} in slots`} />
+            {t.park && <Kpi k="Idle money" v={t.park.value ? usd(t.park.value, 0) : 'cash'} s={parkSay(t.park)} />}
             <Kpi k="Just holding all" v={<span className={cls(T.holdOnly)}>{pct(T.holdOnly)}</span>} s="bought at the first open and held" />
           </>}
           <Kpi k="Last close" v={lastDate ?? '—'} s={`checked ${ago(t.lastCheck)} ago · next after 4:20pm NY`} />
