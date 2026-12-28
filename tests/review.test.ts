@@ -146,6 +146,19 @@ describe('a strategy whose year-long test is robust', () => {
     expect(scoreRecord(TP, V).retire).toBe(true);
     expect(scoreRecord(TP, V, Infinity, { ...params(), extra: 1 }).retire).toBe(true);
   });
+  test('the record with the market pause on decides, whichever way the whole one reads', () => {
+    const r: DeepResult = { id: TP, tf: '1h', params: params(), coins: 40, from: 0, to: 1, mid: 0.5, all: st(2000, 0), halves: [st(1000, 0.03), st(1000, -0.03)],
+      control: [st(2000, 0), st(2000, 0)], edge: [0.03, -0.03], positiveCoins: 20, byCoin: {}, exits: {}, verdict: 'mixed', reason: 'mixed test', secs: 1 };
+    const gated = { all: st(900, 0.1), halves: [st(450, 0.13), st(450, 0.08)] as [ReturnType<typeof st>, ReturnType<typeof st>], edge: [0.1, 0.1] as [number, number], positiveCoins: 29, reason: 'gated test' };
+    const use = (x: DeepResult) => setDeepEvidenceOverride({ ts: Date.now(), venue: 'futures', costs: {}, rules: DEEP_RULES, results: { [TP]: x } } as DeepFile);
+    for (let i = 0; i < REVIEW_RULES.maxConsecLosses; i++) closed(S, -10);
+    use(r);
+    expect(scoreRecord(TP, V, Infinity, params()).retire).toBe(true); // a result from before the pause was measured
+    use({ ...r, gated: { ...gated, verdict: 'robust' } });
+    expect(scoreRecord(TP, V, Infinity, params()).retire).toBe(false);
+    use({ ...r, verdict: 'robust', gated: { ...gated, verdict: 'mixed' } });
+    expect(scoreRecord(TP, V, Infinity, params()).retire).toBe(true);
+  });
   test('the per-trade review and the startup check use these rules', async () => {
     let last = '';
     for (let i = 0; i < REVIEW_RULES.maxConsecLosses; i++) last = closed(S, -10);

@@ -31,6 +31,8 @@ Every strategy is plain, deterministic code. Each idea has to earn its way to pa
    Changed parameters trigger a fresh year-long test.
 4. **Automatic retirement.** A live strategy whose shadow trades since approval lose (15+ trades, profit factor < 0.8)
    is retired.
+   The review after every closed trade can also retire one on a short losing run. A strategy that wins the year-long test
+   on the trades the market pause allows gets 30 trades before that, not 5.
 5. **Risk gate.** Every order passes a deterministic gate: 0.5% risk per trade, a correlated-exposure cap, a kill
    switch, and stale-data blocks.
 

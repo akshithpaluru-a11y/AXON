@@ -76,7 +76,11 @@ export function scoreRecord(strategyId: string, version: string, upTo = Infinity
   let consec = 0;
   for (let i = cur.length - 1; i >= 0 && cur[i].realized_pnl < 0; i--) consec++;
   const allTimePnl = all.reduce((a, p) => a + p.realized_pnl, 0);
-  const robust = !!params && deepResult(strategyId, params)?.verdict === 'robust';
+  // Judged on the trades the market pause lets through, which are the ones it takes. The whole record says "mixed" for
+  // failed_breakout_1h because it includes healthy markets, where the pause keeps it out; on the weak ones it is robust,
+  // yet the 5-trade rule fails on 42% of its 5-trade stretches there, and it retired the strategy on Dec 27 2026.
+  const deep = params ? deepResult(strategyId, params) : null;
+  const robust = (deep?.gated ?? deep)?.verdict === 'robust';
   const minTrades = robust ? REVIEW_RULES.robust.minTrades : REVIEW_RULES.minTrades;
   const maxPf = robust ? REVIEW_RULES.robust.maxProfitFactor : REVIEW_RULES.maxProfitFactor;
   const reasons: string[] = [];

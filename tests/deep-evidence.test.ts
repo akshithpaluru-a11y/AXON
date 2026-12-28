@@ -2,7 +2,7 @@
 // is known, and how the verdict changes promotion, retirement and bet size.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Candle } from '../shared/types';
-import { controlSignals, deepEvaluate, judge, setDeepEvidenceOverride, stats, DEEP_RULES, type DeepFile, type DeepResult, type Stats } from '../server/trading/deep-evidence';
+import { breadthHistory, controlSignals, deepEvaluate, gateSignals, judge, setDeepEvidenceOverride, stats, DEEP_RULES, type DeepFile, type DeepResult, type Stats } from '../server/trading/deep-evidence';
 import type { StrategyDef, StrategySignal } from '../server/trading/strategies';
 import type { SignalCache } from '../server/trading/backtest';
 import { openDb, getDb } from '../server/core/db';
@@ -26,6 +26,29 @@ describe('judge', () => {
     expect(judge([S(200, 0.1), S(200, 0.08)], [0.05, -0.01], all(1.3), 10).verdict).toBe('mixed'); // no better than random shorts in a bear year
     expect(judge([S(200, 0.1), S(200, 0.08)], [0.05, 0.02], all(1.05), 10).verdict).toBe('mixed');
     expect(judge([S(200, 0.1), S(200, 0.08)], [0.05, 0.02], all(1.3), 7).verdict).toBe('mixed');
+  });
+});
+
+describe('the market pause in the long-history test', () => {
+  const HR = 3_600_000, N = 1300;
+  // ten coins: `up` of them rise all the way, the rest fall
+  const coins = (up: number) => Array.from({ length: 10 }, (_, k) => Array.from({ length: N }, (_, i): Candle => { const c = k < up ? 100 + i : 2000 - i; return { t: i * HR, o: c, h: c, l: c, c, v: 1 }; }));
+  const sig = (direction: 'long' | 'short', t: number) => ({ direction, ref: 1, stop: 1, target: 1, maxBars: 1, barTime: t, rationale: '', evidence: [] }) as StrategySignal;
+  test('breadth counts coins above their 50-day average, once there are 50 days and 10 coins', () => {
+    const b = breadthHistory(coins(2));
+    expect(b.has(1198 * HR)).toBe(false);
+    expect(b.get(1199 * HR)).toBe(0.2);
+    expect(breadthHistory(coins(2).slice(1)).size).toBe(0);
+  });
+  test('shorts pass only in a weak market, longs only in a healthy one, and nothing passes without a reading', () => {
+    const bars = coins(0)[0], cache = (d: 'long' | 'short') => bars.map((b) => sig(d, b.t));
+    const passed = (up: number, d: 'long' | 'short') => gateSignals(bars, cache(d), HR, breadthHistory(coins(up))).filter(Boolean).length;
+    expect([passed(2, 'short'), passed(2, 'long')]).toEqual([N - 1199, 0]);
+    expect([passed(3, 'short'), passed(3, 'long')]).toEqual([0, N - 1199]);
+  });
+  test('a shorter bar reads the last hourly bar that had closed by then, never a later one', () => {
+    const breadth = new Map([[0, 0.1], [HR, 0.9]]), bars = [45, 60, 90, 105].map((m) => ({ t: m * 60_000, o: 1, h: 1, l: 1, c: 1, v: 1 }));
+    expect(gateSignals(bars, bars.map((b) => sig('short', b.t)), 15 * 60_000, breadth).map(Boolean)).toEqual([true, true, true, false]);
   });
 });
 

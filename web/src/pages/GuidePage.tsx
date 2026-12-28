@@ -95,7 +95,7 @@ export function GuidePage() {
                 <li>{rules?.maxConsecLosses ?? 5} losing trades in a row</li>
                 <li>after {rules?.minTrades ?? 5}+ trades it loses on average and its profit factor is under {rules?.maxProfitFactor ?? 0.8}</li>
               </ul>
-              {rules?.robust ? <>A strategy whose year-long test is solid on its current settings skips the losing-streak rule and is judged only after {rules.robust.minTrades}+ trades, with profit factor under {rules.robust.maxProfitFactor}: it wins big but rarely, so a few losses in a row are normal for it. The loss limit still applies. </> : null}
+              {rules?.robust ? <>A strategy whose year-long test is solid on its current settings, counting only the trades the market pause allows, skips the losing-streak rule and is judged only after {rules.robust.minTrades}+ trades, with profit factor under {rules.robust.maxProfitFactor}: it wins big but rarely, so a few losses in a row are normal for it. The loss limit still applies. </> : null}
               You can reactivate it from BOT.
             </div>
           </div>
