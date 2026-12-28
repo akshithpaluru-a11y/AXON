@@ -166,7 +166,7 @@ export function backtest(bars: Candle[], s: StrategyDef, params: Record<string, 
   };
 }
 
-function* grid(g: Record<string, number[]>, base: Record<string, number>): Generator<Record<string, number>> {
+export function* grid(g: Record<string, number[]>, base: Record<string, number>): Generator<Record<string, number>> {
   const keys = Object.keys(g);
   const rec = function* (i: number, acc: Record<string, number>): Generator<Record<string, number>> {
     if (i === keys.length) { yield { ...acc }; return; }

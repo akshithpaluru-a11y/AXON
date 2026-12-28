@@ -1,7 +1,8 @@
 // Faster research: many walk-forwards per cycle, but parameters change at most once per strategy per cooldown.
 import { beforeAll, expect, test } from 'bun:test';
-import { openDb, getDb } from '../server/core/db';
-import { autoDecide, createProposal, decideProposal, listProposals, listStrategies, paramCooldownActive, setStrategyStage, PARAM_COOLDOWN_MS, RESEARCH_DUTY } from '../server/trading/research';
+import { openDb, getDb, setSetting } from '../server/core/db';
+import { createProposal, decideProposal, listProposals, listStrategies, paramCooldownActive, paramsChangedAt, setStrategyStage, takesSuggestions, PARAM_COOLDOWN_MS, RESEARCH_DUTY } from '../server/trading/research';
+import { promotionStatus } from '../server/trading/shadow';
 import { RESEARCH_BATCH_MS, RESEARCH_RETEST_MS, A08 } from '../server/agents/trading-agents';
 
 beforeAll(() => { openDb(':memory:'); });
@@ -26,20 +27,32 @@ test('a batch fits inside the research agent cycle and its timeout, under a boun
   expect(RESEARCH_RETEST_MS).toBeGreaterThanOrEqual(A08.cfg.intervalMs!); // a pair is never re-tested in back-to-back cycles
 });
 
-test('one coin\'s result re-tunes a strategy that does not trade; for one that trades it waits for approval', () => {
+test('one coin\'s result may suggest new settings only for a strategy that trades, and never changes them by itself', () => {
   const ins = getDb().query("INSERT OR REPLACE INTO strategies (id, version, name, description, params, stage, approved_modes, regimes, tf, updated_at) VALUES (?,'1.0.0','','','{\"rr\":6}','research','[]','[]','1h',0)");
   for (const id of ['breakout_week', 'mean_reversion_bb_short_1h']) ins.run(id);
   setStrategyStage('breakout_week', 'paper', 'test');
+  setSetting('review_auto_apply', true);
   const row = (id: string) => listStrategies().find((s) => s.id === id)!;
-  const propose = (id: string) => createProposal('A08-research', id, 'params_update', { rr: 3 }, { asset: 'SOL' })!;
-  const live = propose('breakout_week'), idle = propose('mean_reversion_bb_short_1h');
-  expect(autoDecide(live, 'breakout_week', true, 'A08-research', 'x')).toBe(false);
+  expect(takesSuggestions(row('breakout_week'))).toBe(true);
+  expect(takesSuggestions(row('mean_reversion_bb_short_1h'))).toBe(false);
+  const id = createProposal('A08-research', 'breakout_week', 'params_update', { rr: 3 }, { asset: 'SOL' })!;
+  expect(listProposals().find((p) => p.id === id)?.status).toBe('pending');
   expect(row('breakout_week').params).toEqual({ rr: 6 });
-  expect(listProposals().find((p) => p.id === live)?.status).toBe('pending');
-  expect(autoDecide(idle, 'mean_reversion_bb_short_1h', false, 'A08-research', 'x')).toBe(false); // auto-apply off
-  expect(autoDecide(idle, 'mean_reversion_bb_short_1h', true, 'A08-research', 'x')).toBe(true);
-  expect(row('mean_reversion_bb_short_1h').params).toEqual({ rr: 3 });
-  expect(listProposals().find((p) => p.id === idle)?.decided_by).toBe('A08-research (auto-apply on)');
+  expect(paramsChangedAt('breakout_week')).toBe(0); // a waiting suggestion changes nothing
+  decideProposal(id, true, 'operator');
+  expect(row('breakout_week').params).toEqual({ rr: 3 });
+  expect(paramsChangedAt('breakout_week')).toBeGreaterThan(Date.now() - 60_000);
+});
+
+test('promotion counts only shadow trades taken since the parameters last changed', () => {
+  const t = Date.now(), db = getDb(), id = 'mean_reversion_bb_short_1h';
+  const ins = db.query("INSERT INTO shadow_trades (id, ts, strategy, strategy_id, status, ret, ret_fut) VALUES (?,?,'x',?,'closed',0.01,0.01)");
+  for (let i = 0; i < 40; i++) ins.run(`old${i}`, t - 5 * 86_400_000 - i, id);
+  for (let i = 0; i < 3; i++) ins.run(`new${i}`, t - 60_000 - i, id);
+  const closed = () => promotionStatus([{ id, stage: 'research', approved_at: 0, params: null }])[0].shadow.closed;
+  expect(closed()).toBe(43);
+  db.query("INSERT INTO proposals (id, ts, agent, strategy_id, kind, params, evidence, status, decided_at) VALUES ('chg',?,'A08',?,'params_update','{}','{}','approved',?)").run(t - 86_400_000, id, t - 86_400_000);
+  expect(closed()).toBe(3);
 });
 
 test('a suggestion waiting for approval stays listed however many newer ones there are; one turned down is not raised again at once', () => {

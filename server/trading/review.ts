@@ -3,7 +3,7 @@
 //   RETIRE   the strategy stops trading (stage 'retired'). The operator can switch it back on from the BOT page.
 //   IMPROVE  a walk-forward search ran on the traded asset and found parameters that clear the evidence bar. They
 //            become a proposal, which waits for the operator on the BOT page: it comes from one coin and would apply to
-//            every coin, so auto-apply leaves it alone while the strategy trades (research.ts selfTunes).
+//            every coin, so auto-apply never applies it (research.ts takesSuggestions).
 //   KEEP     the record is too short to judge, or research found nothing better. It keeps trading as is.
 // One trade is noise, so the retire rules need either a real sample or a hard loss cap, and "improve" is decided
 // by out-of-sample research, never by the last trade alone. Every review is written to the audit log.
@@ -14,7 +14,7 @@ import { hub } from '../market/hub';
 import { historyForResearch } from '../market/candles';
 import { paper, paperBus, PAPER_CONFIG } from './paper';
 import { strategyById } from './strategies';
-import { listStrategies, setStrategyStage, runResearch, saveBacktest, createProposal, autoDecide } from './research';
+import { listStrategies, setStrategyStage, runResearch, saveBacktest, createProposal } from './research';
 import { adaptAfterTrade, seedSizesFromHistory } from './adaptive';
 import { deepResult } from './deep-evidence';
 
@@ -136,8 +136,7 @@ export async function reviewTrade(positionId: string, opts: { research?: boolean
         rv.research.proposal = prop;
         rv.verdict = 'improve';
         rv.reasons = [`walk-forward found parameters with ${oos.trades} out-of-sample trades, expectancy ${money(oos.expectancy)}, PF ${oos.profitFactor.toFixed(2)}`];
-        if (autoDecide(prop, sid, autoApply(), REVIEW_VERSION, 'applied automatically after trade review')) { rv.research.applied = true; rv.reasons.push('applied automatically (auto-apply is on)'); }
-        else if (prop) rv.reasons.push(`found on ${p.asset} alone, so it waits for your approval on the BOT page`);
+        if (prop) rv.reasons.push(`found on ${p.asset} alone, so it waits for your approval on the BOT page`);
         else rv.reasons.push('the same change is already waiting for your approval on the BOT page');
         if (prop) hub.pushIntel({ type: 'agent', severity: 'notice', title: `${sid}: better parameters found after ${p.asset} trade`, body: rv.reasons.join('; '), assets: [p.asset], source: `${REVIEW_VERSION} trade review`, kind: 'computed' });
       } else {

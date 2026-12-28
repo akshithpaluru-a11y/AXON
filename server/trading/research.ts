@@ -39,8 +39,7 @@ function release(s: Slot) {
  *  the always-on Mac (the sandbox is its own thread); set AXON_RESEARCH_DUTY lower on a small shared-CPU host. */
 export const RESEARCH_DUTY = Math.min(0.24, Math.max(0.01, Number(process.env.AXON_RESEARCH_DUTY ?? 0.2) || 0.2));
 
-/** Research parameter changes are at most this frequent per strategy. With a full sweep every hour or so, the coins of
- *  one strategy would otherwise take turns overwriting each other's best parameters several times a day. */
+/** Parameter suggestions are at most this frequent per strategy: every sweep tests 40 coins, and each could raise one. */
 export const PARAM_COOLDOWN_MS = 12 * 3_600_000;
 export function paramCooldownActive(strategyId: string, t = now()): boolean {
   // from the decision too, so a suggestion turned down after waiting a while isn't raised again within the hour
@@ -108,12 +107,19 @@ export function listStrategies(): StrategyRow[] {
 }
 export const paperApproved = (s: StrategyRow) => s.stage !== 'retired' && s.approved_modes.includes('paper') && strategyById.has(s.id);
 
-/** May research change this strategy's parameters by itself (with auto-apply on)? Not while it trades. The evidence is one
- *  coin's walk-forward, but the parameters apply to every coin: with 40 coins tested, some coin clears the bar by luck
- *  most days. From Dec 9 to Dec 22 2026 nine strategies that don't trade were re-tuned 20 or more times this way, some
- *  back and forth between the same two settings. A trading strategy's parameters were tested over two years on all coins
- *  (deep-evidence.ts, scripts/exit-test.ts), so there a one-coin result only makes a suggestion, which waits on the BOT page. */
-export const selfTunes = (s: StrategyRow) => !paperApproved(s);
+/** May one coin's walk-forward suggest new parameters for this strategy? Only while it trades, and then the suggestion waits
+ *  on the BOT page: the parameters apply to every coin, and with 40 coins tested some coin clears the bar by luck most
+ *  days. Until Dec 28 2026 auto-apply put such results straight onto strategies that don't trade: nine of them were
+ *  re-tuned 31 to 36 times each since Dec 9, which left every forward record a blend of settings and gave each new
+ *  setting another try at the promotion test. Tuned on all coins at once (scripts/all-coin-tune.ts), no setting of any
+ *  of those nine makes money in both halves of the long history; counting only trades the market pause allows, two of
+ *  them have some that do, and their best first-half setting still failed on the second half. */
+export const takesSuggestions = (s: StrategyRow) => paperApproved(s);
+
+/** When this strategy last changed parameters (0 if never): its forward record before that is about other settings. */
+export function paramsChangedAt(strategyId: string): number {
+  return (getDb().query("SELECT MAX(COALESCE(decided_at, ts)) AS t FROM proposals WHERE strategy_id=? AND kind='params_update' AND status='approved'").get(strategyId) as { t: number | null }).t ?? 0;
+}
 
 export function setStrategyStage(id: string, stage: 'paper' | 'research' | 'retired', actor: string) {
   const modes = stage === 'paper' ? ['paper'] : [];
@@ -131,8 +137,8 @@ export function createProposal(agent: string, strategyId: string, kind: string, 
   return id;
 }
 
-/** The newest proposals, plus every one still waiting however old it is: strategies that tune themselves add about 18 a
- *  day, which would push a waiting one off the page while the duplicate check above kept it from being raised again. */
+/** The newest proposals, plus every one still waiting however old it is: newer ones must not push it off the page while
+ *  the duplicate check above keeps it from being raised again. */
 export function listProposals(limit = 50) {
   return (getDb().query("SELECT * FROM proposals WHERE status='pending' OR id IN (SELECT id FROM proposals ORDER BY ts DESC LIMIT ?) ORDER BY ts DESC").all(limit) as any[]).map((r) => ({ ...r, params: pj(r.params), evidence: pj(r.evidence) }));
 }
@@ -152,14 +158,4 @@ export function decideProposal(id: string, approve: boolean, actor: string, note
     }
   })();
   audit(actor, approve ? 'proposal_approved' : 'proposal_rejected', { id, strategy: p.strategy_id, note });
-}
-
-/** Apply a research proposal at once if auto-apply is on and the strategy may tune itself; otherwise leave it waiting. */
-export function autoDecide(proposal: string | null, strategyId: string, auto: boolean, actor: string, note: string): boolean {
-  if (!proposal || !auto) return false;
-  // read now, not when the walk-forward began: it runs for minutes, and the strategy may have started trading meanwhile
-  const s = listStrategies().find((x) => x.id === strategyId);
-  if (!s || !selfTunes(s)) return false;
-  decideProposal(proposal, true, `${actor} (auto-apply on)`, note);
-  return true;
 }

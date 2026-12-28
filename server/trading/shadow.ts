@@ -17,6 +17,7 @@ import { EXEC, TIME_EXIT, VENUE, VENUE_FEES } from './exec-config';
 import { DEFAULT_BT } from './backtest';
 import type { StrategySignal } from './strategies';
 import { deepResult, readDeepEvidence, type DeepResult } from './deep-evidence';
+import { paramsChangedAt } from './research';
 
 export const SHADOW_VERSION = 'shadow-v1';
 // Every shadow is costed both ways: as spot (ret, r_mult: spot fees, borrow on shorts) and as a perpetual future
@@ -248,7 +249,7 @@ export function pooledResearch(strategyId: string) {
   return { assets: seen.size, trades, profitFactor: gl > 0 ? gp / gl : null, expectancy: trades ? (gp - gl) / trades : null };
 }
 
-/** Research/retired strategies that have earned a place: forward shadow evidence since their last stage change, plus
+/** Research/retired strategies that have earned a place: forward shadow evidence since their last stage or parameter change, plus
  *  positive walk-forward results pooled across several coins. */
 export interface EvidenceCap { cap: number; reason: string | null; research: ReturnType<typeof pooledResearch>; shadow: Stats | null }
 /** Bet-size cap from research and shadow evidence (see EVIDENCE_RULES). cap is 1 when no cap applies. */
@@ -281,7 +282,8 @@ export function promotionStatus(strategies: StratRef[]) {
   const db = getDb();
   const R = PROMOTION_RULES;
   return strategies.filter((s) => s.stage === 'research' || s.stage === 'retired').map((s) => {
-    const since = Math.max(s.approved_at ?? 0, now() - R.lookbackDays * 86_400_000);
+    // only trades taken with the current parameters: an average over several settings describes none of them
+    const since = Math.max(s.approved_at ?? 0, paramsChangedAt(s.id), now() - R.lookbackDays * 86_400_000);
     const rows = db.query(`SELECT status, ret, ret_fut FROM shadow_trades WHERE strategy_id=? AND ts > ? AND status IN ('closed','missed','open','pending') ${COUNTS}`).all(s.id, since) as Costed[];
     const sh = summarize(rows.map(atVenue));
     const wf = pooledResearch(s.id);

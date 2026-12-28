@@ -138,8 +138,8 @@ export function BotPage() {
 
       <div className="panel" style={{ flex: 'none' }}>
         <div className="ph"><span className="ttl">Strategies · per-trade review ({d.review.version})</span><div className="sp">
-          <label style={{ display: 'flex', gap: 5, alignItems: 'center', cursor: 'pointer' }} title="When on, parameter improvements that clear the evidence bar are applied immediately instead of waiting for your approval, except on a strategy that is trading: research finds them on one coin at a time, so those wait here for you.">
-            <input type="checkbox" checked={d.review.autoApply} onChange={(e) => void post('/bot/auto-apply', { on: e.target.checked }).then(reload)} /> auto-apply improvements
+          <label style={{ display: 'flex', gap: 5, alignItems: 'center', cursor: 'pointer' }} title="When on, a strategy that passes the promotion test starts paper-trading without waiting for you. New settings always wait here for your approval, because research finds them on one coin at a time and they would apply to every coin.">
+            <input type="checkbox" checked={d.review.autoApply} onChange={(e) => void post('/bot/auto-apply', { on: e.target.checked }).then(reload)} /> auto-promote strategies
           </label>
         </div></div>
         <table className="t">
